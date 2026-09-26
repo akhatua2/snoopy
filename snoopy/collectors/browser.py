@@ -42,16 +42,28 @@ class BrowserCollector(BaseCollector):
         self._permission_warned: set[str] = set()
 
     def collect(self) -> None:
-        self._collect_chromium("chrome", config.CHROME_HISTORY)
-        self._collect_chromium("arc", config.ARC_HISTORY)
-        self._collect_safari()
-        self._collect_firefox()
-        self._collect_chromium_searches("chrome", config.CHROME_HISTORY)
-        self._collect_chromium_searches("arc", config.ARC_HISTORY)
-        self._collect_chromium_downloads("chrome", config.CHROME_HISTORY)
-        self._collect_chromium_downloads("arc", config.ARC_HISTORY)
-        self._collect_bookmarks("chrome", config.CHROME_BOOKMARKS)
-        self._collect_bookmarks("arc", config.ARC_BOOKMARKS)
+        # Each source is isolated: a failure in one browser/table (e.g. a
+        # transient Chrome WAL snapshot raising "no such table: visits") must
+        # not skip the others, which is what happened when these ran inline.
+        chrome_hist, arc_hist = config.CHROME_HISTORY, config.ARC_HISTORY
+        chrome_bm, arc_bm = config.CHROME_BOOKMARKS, config.ARC_BOOKMARKS
+        tasks = (
+            ("chrome", lambda: self._collect_chromium("chrome", chrome_hist)),
+            ("arc", lambda: self._collect_chromium("arc", arc_hist)),
+            ("safari", self._collect_safari),
+            ("firefox", self._collect_firefox),
+            ("chrome searches", lambda: self._collect_chromium_searches("chrome", chrome_hist)),
+            ("arc searches", lambda: self._collect_chromium_searches("arc", arc_hist)),
+            ("chrome downloads", lambda: self._collect_chromium_downloads("chrome", chrome_hist)),
+            ("arc downloads", lambda: self._collect_chromium_downloads("arc", arc_hist)),
+            ("chrome bookmarks", lambda: self._collect_bookmarks("chrome", chrome_bm)),
+            ("arc bookmarks", lambda: self._collect_bookmarks("arc", arc_bm)),
+        )
+        for label, fn in tasks:
+            try:
+                fn()
+            except Exception:
+                log.exception("[%s] %s sub-collection failed", self.name, label)
 
     def _collect_chromium(self, browser: str, db_path: Path) -> None:
         """Collect from Chrome or Arc (same Chromium schema)."""
@@ -79,6 +91,12 @@ class BrowserCollector(BaseCollector):
                     self.name, browser,
                 )
                 return
+
+            last_id = self._rebase_if_reset(
+                conn, watermark_key, int(last_id), browser, "browser_events",
+                "SELECT MAX(id) FROM visits",
+                "SELECT MIN(id) - 1 FROM visits WHERE visit_time > ?",
+            )
 
             cur = conn.execute(
                 """SELECT v.id, u.url, u.title, v.visit_time, v.visit_duration
@@ -109,7 +127,7 @@ class BrowserCollector(BaseCollector):
                 self.db.set_watermark(watermark_key, str(max_id), time.time())
                 log.info("[%s] collected %d visits from %s", self.name, len(events), browser)
         finally:
-            Path(tmp).unlink(missing_ok=True)
+            self._cleanup_db(tmp)
 
     def _collect_chromium_searches(self, browser: str, db_path: Path) -> None:
         """Collect search terms from Chrome/Arc keyword_search_terms table."""
@@ -145,6 +163,13 @@ class BrowserCollector(BaseCollector):
                 )
                 return
 
+            last_url_id = self._rebase_if_reset(
+                conn, watermark_key, int(last_url_id), browser, "search_events",
+                "SELECT MAX(url_id) FROM keyword_search_terms",
+                """SELECT MIN(k.url_id) - 1 FROM keyword_search_terms k
+                   JOIN visits v ON v.url = k.url_id WHERE v.visit_time > ?""",
+            )
+
             cur = conn.execute(
                 """SELECT k.url_id, k.term, u.url, v.visit_time
                    FROM keyword_search_terms k
@@ -175,7 +200,7 @@ class BrowserCollector(BaseCollector):
                 self.db.set_watermark(watermark_key, str(max_id), time.time())
                 log.info("[%s] collected %d search terms from %s", self.name, len(events), browser)
         finally:
-            Path(tmp).unlink(missing_ok=True)
+            self._cleanup_db(tmp)
 
     def _collect_chromium_downloads(self, browser: str, db_path: Path) -> None:
         """Collect file downloads from Chrome/Arc downloads table."""
@@ -238,7 +263,7 @@ class BrowserCollector(BaseCollector):
                 self.db.set_watermark(watermark_key, str(max_id), time.time())
                 log.info("[%s] collected %d downloads from %s", self.name, len(events), browser)
         finally:
-            Path(tmp).unlink(missing_ok=True)
+            self._cleanup_db(tmp)
 
     def _collect_bookmarks(self, browser: str, bookmarks_path: Path) -> None:
         """Collect new bookmarks from Chrome/Arc Bookmarks JSON."""
@@ -353,7 +378,7 @@ class BrowserCollector(BaseCollector):
                 self.db.set_watermark(watermark_key, str(max_ts), time.time())
                 log.info("[%s] collected %d visits from safari", self.name, len(events))
         finally:
-            Path(tmp).unlink(missing_ok=True)
+            self._cleanup_db(tmp)
 
     def _collect_firefox(self) -> None:
         if not config.FIREFOX_PROFILES.exists():
@@ -413,14 +438,50 @@ class BrowserCollector(BaseCollector):
                 self.db.set_watermark(watermark_key, str(max_id), time.time())
                 log.info("[%s] collected %d visits from firefox", self.name, len(events))
         finally:
-            Path(tmp).unlink(missing_ok=True)
+            self._cleanup_db(tmp)
+
+    def _rebase_if_reset(
+        self, conn: sqlite3.Connection, watermark_key: str, last_id: int,
+        browser: str, table: str, max_sql: str, since_sql: str,
+    ) -> int:
+        """Detect a rebuilt Chromium History DB and return a usable watermark.
+
+        Chrome recreates History after corruption (or a profile reset), which
+        restarts row ids far below our saved watermark; ``id > watermark`` then
+        matches nothing forever. When the source's max id is below the
+        watermark, restart just before the first row newer than the last event
+        we stored for this browser, so the gap is backfilled without dupes.
+        """
+        max_id = conn.execute(max_sql).fetchone()[0] or 0
+        if max_id >= last_id:
+            return last_id
+        last_ts = self.db.last_timestamp(table, "browser", browser) or 0
+        chrome_ts = int(last_ts * 1_000_000) + _CHROME_EPOCH_OFFSET
+        new_id = conn.execute(since_sql, (chrome_ts,)).fetchone()[0]
+        new_id = max_id if new_id is None else new_id
+        log.warning(
+            "[%s] %s history was reset (max id %d < watermark %d); rebasing to %d",
+            self.name, watermark_key, max_id, last_id, new_id,
+        )
+        self.db.set_watermark(watermark_key, str(new_id), time.time())
+        return new_id
 
     def _copy_db(self, src: Path) -> str | None:
-        """Copy a locked SQLite DB to a temp file for safe reading."""
+        """Copy a locked SQLite DB to a temp file for safe reading.
+
+        Chrome/Arc run in WAL mode; copying only the main file can catch it
+        mid-checkpoint and yield an empty/inconsistent snapshot where tables
+        appear missing ("no such table: visits"). Copy the -wal/-shm sidecars
+        alongside so SQLite can reconstruct a consistent view.
+        """
         try:
             fd, tmp = tempfile.mkstemp(suffix=".db")
             os.close(fd)
             shutil.copy2(str(src), tmp)
+            for suffix in ("-wal", "-shm"):
+                sidecar = str(src) + suffix
+                if os.path.exists(sidecar):
+                    shutil.copy2(sidecar, tmp + suffix)
             return tmp
         except PermissionError:
             key = str(src)
@@ -431,3 +492,9 @@ class BrowserCollector(BaseCollector):
         except (OSError, shutil.Error):
             log.exception("failed to copy db %s", src)
             return None
+
+    @staticmethod
+    def _cleanup_db(tmp: str) -> None:
+        """Remove a temp DB copy and any -wal/-shm sidecars it brought along."""
+        for path in (tmp, tmp + "-wal", tmp + "-shm"):
+            Path(path).unlink(missing_ok=True)

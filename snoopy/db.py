@@ -51,7 +51,8 @@ CREATE TABLE IF NOT EXISTS window_events (
     duration_s REAL,
     keyboard_idle_s REAL,
     mouse_idle_s REAL,
-    display_id TEXT
+    display_id TEXT,
+    active_s REAL
 );
 CREATE INDEX IF NOT EXISTS idx_window_ts ON window_events(timestamp);
 
@@ -454,6 +455,12 @@ class Database:
                 conn.execute(f"ALTER TABLE location_events ADD COLUMN {col}")
                 log.info("migrated location_events: added %s", name)
 
+        cur = conn.execute("PRAGMA table_info(window_events)")
+        window_cols = {row[1] for row in cur.fetchall()}
+        if window_cols and "active_s" not in window_cols:
+            conn.execute("ALTER TABLE window_events ADD COLUMN active_s REAL")
+            log.info("migrated window_events: added active_s")
+
         cur = conn.execute("PRAGMA table_info(slack_events)")
         slack_cols = {row[1] for row in cur.fetchall()}
         if slack_cols and "unread" not in slack_cols:
@@ -534,6 +541,20 @@ class Database:
                 (collector_name,),
             )
             row = cur.fetchone()
+        return row[0] if row else None
+
+    def last_timestamp(
+        self, table: str, column: str | None = None, value: str | None = None,
+    ) -> float | None:
+        """Latest ``timestamp`` in ``table``, optionally where ``column = value``."""
+        sql = f"SELECT MAX(timestamp) FROM {table}"
+        params: tuple = ()
+        if column is not None:
+            sql += f" WHERE {column} = ?"
+            params = (value,)
+        conn = self._ensure_conn()
+        with self._lock:
+            row = conn.execute(sql, params).fetchone()
         return row[0] if row else None
 
     def set_watermark(self, collector_name: str, watermark: str, run_ts: float) -> None:

@@ -312,3 +312,112 @@ class TestPageContentCollector:
 
         event = buf.push.call_args[0][0]
         assert event.values[2] == "wandb.ai"
+
+
+class TestDeepScrape:
+    def test_deep_flag_passed_to_helper(self):
+        with patch("snoopy.collectors.pagecontent.config") as mock_cfg:
+            mock_cfg.CHROME_HELPER = "/fake/chrome_helper"
+            mock_cfg.PAGECONTENT_DEEP_DOMAINS = frozenset({"chatgpt.com", "claude.ai"})
+            with patch("snoopy.collectors.pagecontent.subprocess.run") as mock_run:
+                mock_run.return_value = MagicMock(
+                    returncode=0, stdout=json.dumps(_sample_data())
+                )
+                _fetch_page_content()
+                cmd = mock_run.call_args[0][0]
+                assert cmd[0] == "/fake/chrome_helper"
+                assert cmd[1] == "content"
+                assert cmd[2].startswith("--deep=")
+                domains = set(cmd[2].split("=", 1)[1].split(","))
+                assert domains == {"chatgpt.com", "claude.ai"}
+
+    def test_no_deep_flag_when_domains_empty(self):
+        with patch("snoopy.collectors.pagecontent.config") as mock_cfg:
+            mock_cfg.CHROME_HELPER = "/fake/chrome_helper"
+            mock_cfg.PAGECONTENT_DEEP_DOMAINS = frozenset()
+            with patch("snoopy.collectors.pagecontent.subprocess.run") as mock_run:
+                mock_run.return_value = MagicMock(
+                    returncode=0, stdout=json.dumps(_sample_data())
+                )
+                _fetch_page_content()
+                cmd = mock_run.call_args[0][0]
+                assert cmd == ["/fake/chrome_helper", "content"]
+
+    def test_deep_response_sets_last_was_deep(self):
+        c, buf = _make_collector()
+        data = {
+            "url": "https://chatgpt.com/c/abc",
+            "title": "ChatGPT",
+            "deep": True,
+            "content": [{"type": "text", "text": "Hello from ChatGPT"}],
+        }
+        with patch("snoopy.collectors.pagecontent._chrome_is_frontmost", return_value=True), \
+             patch("snoopy.collectors.pagecontent._fetch_page_content", return_value=data):
+            c.collect()
+        assert c._last_was_deep is True
+
+    def test_non_deep_response_clears_last_was_deep(self):
+        c, buf = _make_collector()
+        data = _sample_data()
+        with patch("snoopy.collectors.pagecontent._chrome_is_frontmost", return_value=True), \
+             patch("snoopy.collectors.pagecontent._fetch_page_content", return_value=data):
+            c._last_was_deep = True
+            c.collect()
+        assert c._last_was_deep is False
+
+    def test_deep_domain_shorter_refetch(self):
+        c, buf = _make_collector()
+        deep_data = {
+            "url": "https://chatgpt.com/c/abc",
+            "title": "ChatGPT",
+            "deep": True,
+            "content": [{"type": "text", "text": "Hello"}],
+        }
+        deep_data2 = {
+            "url": "https://chatgpt.com/c/abc",
+            "title": "ChatGPT",
+            "deep": True,
+            "content": [{"type": "text", "text": "Hello world"}],
+        }
+        fetch = "snoopy.collectors.pagecontent._fetch_page_content"
+        with patch("snoopy.collectors.pagecontent._chrome_is_frontmost", return_value=True), \
+             patch(fetch, side_effect=[deep_data, deep_data2]) as mock_fetch, \
+             patch("snoopy.collectors.pagecontent.config") as mock_cfg:
+            mock_cfg.PAGECONTENT_DEEP_REFETCH_S = 5
+            mock_cfg.PAGECONTENT_INTERVAL = 2
+            mock_cfg.PAGECONTENT_DEEP_DOMAINS = frozenset({"chatgpt.com"})
+            c.collect()
+            # Simulate 6s later — should refetch for deep (5s threshold)
+            c._last_fetch_ts -= 6
+            c.collect()
+        assert mock_fetch.call_count == 2
+
+    def test_normal_domain_longer_refetch(self):
+        c, buf = _make_collector()
+        data1 = _sample_data()
+        data2 = _sample_data()
+        data2["content"] = data2["content"] + [{"type": "text", "text": "new"}]
+        fetch = "snoopy.collectors.pagecontent._fetch_page_content"
+        with patch("snoopy.collectors.pagecontent._chrome_is_frontmost", return_value=True), \
+             patch(fetch, side_effect=[data1, data2]) as mock_fetch:
+            c.collect()
+            # Simulate 6s later — should NOT refetch for normal (10s threshold)
+            c._last_fetch_ts -= 6
+            c.collect()
+        assert mock_fetch.call_count == 1
+
+    def test_deep_content_fully_preserved(self):
+        c, buf = _make_collector()
+        long_text = "A" * 50000
+        data = {
+            "url": "https://claude.ai/chat/abc",
+            "title": "Claude",
+            "deep": True,
+            "content": [{"type": "text", "text": long_text}],
+        }
+        with patch("snoopy.collectors.pagecontent._chrome_is_frontmost", return_value=True), \
+             patch("snoopy.collectors.pagecontent._fetch_page_content", return_value=data):
+            c.collect()
+        event = buf.push.call_args[0][0]
+        content = json.loads(event.values[4])
+        assert content[0]["text"] == long_text

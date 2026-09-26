@@ -160,8 +160,13 @@ class MessagesCollector(BaseCollector):
                 ts = date / 1_000_000_000 + _APPLE_EPOCH_OFFSET if date else time.time()
 
                 content = (text or "")[:_CONTENT_PREVIEW_LEN]
-                if not content:
-                    content = _extract_text_from_attributed_body(attr_body)[:_CONTENT_PREVIEW_LEN]
+                if not content and attr_body is not None:
+                    # attributedBody is an NSArchiver blob; the native extractor
+                    # requires bytes. Some rows have empty text AND a NULL blob —
+                    # guard both the input and a possible None return so one bad
+                    # row can't stall the watermark forever.
+                    extracted = _extract_text_from_attributed_body(attr_body)
+                    content = (extracted or "")[:_CONTENT_PREVIEW_LEN]
                 if not content and has_attach:
                     content = "[attachment]"
 

@@ -25,17 +25,23 @@ _SYSTEM_APP_RE = re.compile(r"/System/Applications/(.+?)\.app/")
 _CORE_SERVICES_RE = re.compile(r"/CoreServices/(.+?)\.app/")
 
 
-def _get_running_apps() -> set[str]:
+def _get_running_apps() -> set[str] | None:
     """Return set of running app names extracted from process paths.
 
     Uses `ps` which always returns fresh data regardless of thread context.
+    Returns None if `ps` fails or times out (common across sleep/wake);
+    an empty set would be diffed as every app quitting.
     """
-    result = subprocess.run(
-        ["ps", "-eo", "comm"],
-        capture_output=True, text=True, timeout=5,
-    )
+    try:
+        result = subprocess.run(
+            ["ps", "-eo", "comm"],
+            capture_output=True, text=True, timeout=5,
+        )
+    except subprocess.TimeoutExpired:
+        log.debug("ps timed out")
+        return None
     if result.returncode != 0:
-        return set()
+        return None
 
     apps = set()
     for line in result.stdout.splitlines():
@@ -57,6 +63,8 @@ class AppLifecycleCollector(BaseCollector):
 
     def collect(self) -> None:
         current = _get_running_apps()
+        if current is None:
+            return
 
         if self._previous_apps is None:
             self._previous_apps = current

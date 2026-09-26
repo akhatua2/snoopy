@@ -26,19 +26,24 @@ class NetworkCollector(BaseCollector):
     def collect(self) -> None:
         try:
             result = subprocess.run(
-                ["lsof", "-i", "-P", "-n"],
+                # +c 0: full command names (default truncates to 9 chars)
+                ["lsof", "+c", "0", "-i", "-P", "-n"],
                 capture_output=True, text=True,
                 timeout=config.NETWORK_LSOF_TIMEOUT,
             )
         except (subprocess.TimeoutExpired, FileNotFoundError):
-            log.warning("lsof failed or timed out")
+            log.debug("lsof failed or timed out")
             return
 
         if result.returncode != 0:
             return
 
         now = time.time()
-        current: set[tuple[str, str, int]] = parse_lsof_output(result.stdout)
+        # lsof escapes spaces in command names as a literal "\x20"
+        current: set[tuple[str, str, int]] = {
+            (name.replace("\\x20", " "), addr, port)
+            for name, addr, port in parse_lsof_output(result.stdout)
+        }
 
         # Only log connections we haven't seen before
         new_connections = current - self._seen
@@ -54,7 +59,7 @@ class NetworkCollector(BaseCollector):
 
         if events:
             self.buffer.push_many(events)
-            log.info(
+            log.debug(
                 "[%s] %d new connections (%d total active)",
                 self.name, len(events), len(current),
             )

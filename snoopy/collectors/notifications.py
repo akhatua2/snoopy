@@ -20,6 +20,9 @@ from snoopy.collectors.base import BaseCollector
 
 log = logging.getLogger(__name__)
 
+# delivered_date is Core Data time: seconds since 2001-01-01
+_MAC_EPOCH_OFFSET = 978307200
+
 
 def _find_notification_db() -> Path | None:
     """Find the macOS notification center database."""
@@ -53,6 +56,12 @@ class NotificationCollector(BaseCollector):
             fd, tmp = tempfile.mkstemp(suffix=".db")
             os.close(fd)
             shutil.copy2(str(db_path), tmp)
+            # usernoted runs in WAL mode and keeps most rows in -wal; without
+            # it the copy can be empty or missing tables.
+            for suffix in ("-wal", "-shm"):
+                sidecar = str(db_path) + suffix
+                if os.path.exists(sidecar):
+                    shutil.copy2(sidecar, tmp + suffix)
         except PermissionError:
             if not self._permission_warned:
                 log.warning("notification DB needs Full Disk Access — skipping until granted")
@@ -85,6 +94,24 @@ class NotificationCollector(BaseCollector):
                 )
                 return
 
+            # macOS rebuilds this DB after corruption, restarting rec_id far
+            # below our watermark. Rebase to the first record newer than the
+            # last one we stored so the gap is picked up without duplicates.
+            max_rec = conn.execute("SELECT MAX(rec_id) FROM record").fetchone()[0] or 0
+            if max_rec < self._last_id:
+                last_ts = self.db.last_timestamp("notification_events") or 0
+                row = conn.execute(
+                    "SELECT MIN(rec_id) - 1 FROM record WHERE delivered_date > ?",
+                    (last_ts - _MAC_EPOCH_OFFSET,),
+                ).fetchone()
+                new_id = max_rec if row[0] is None else row[0]
+                log.warning(
+                    "[%s] notification DB was reset (max id %d < watermark %d); rebasing to %d",
+                    self.name, max_rec, self._last_id, new_id,
+                )
+                self._last_id = new_id
+                self.set_watermark(str(new_id))
+
             cur = conn.execute(
                 """SELECT rec_id, app_id, delivered_date, data
                    FROM record
@@ -112,7 +139,10 @@ class NotificationCollector(BaseCollector):
                 events.append(Event(
                     table="notification_events",
                     columns=["timestamp", "app_name", "content_preview", "response_latency_s"],
-                    values=(delivered_date or time.time(), app_name, content, 0),
+                    values=(
+                        delivered_date + _MAC_EPOCH_OFFSET if delivered_date else time.time(),
+                        app_name, content, 0,
+                    ),
                 ))
                 max_id = max(max_id, rec_id)
 
@@ -125,7 +155,9 @@ class NotificationCollector(BaseCollector):
                 log.info("[%s] collected %d notifications", self.name, len(events))
         except sqlite3.OperationalError:
             log.warning(
-                "notification DB query failed (schema may have changed on this macOS version)"
+                "notification DB query failed (schema may have changed on this macOS version)",
+                exc_info=True,
             )
         finally:
-            Path(tmp).unlink(missing_ok=True)
+            for path in (tmp, tmp + "-wal", tmp + "-shm"):
+                Path(path).unlink(missing_ok=True)

@@ -55,7 +55,28 @@ class ClaudeCollector(BaseCollector):
                 self._file_state = json.loads(saved)
             except (json.JSONDecodeError, TypeError):
                 pass
+        if not self._file_state and self.db.count("claude_events"):
+            # Existing install whose hook stopped firing: backfill the gap.
+            self._file_state = self._seed_from_hook_watermarks()
         self._initialized = bool(self._file_state)
+
+    def _seed_from_hook_watermarks(self) -> dict[str, tuple[float, int]]:
+        """Resume where the (possibly uninstalled) hook left off.
+
+        The hook stores a byte offset per session as ``hook_claude_<stem>``.
+        Start each transcript from that offset, or from 0 if the hook never
+        saw it, so enabling this poller backfills the gap without duplicates.
+        """
+        projects_dir = config.CLAUDE_PROJECTS_DIR
+        if not projects_dir.exists():
+            return {}
+        state = {}
+        for jsonl_path in projects_dir.rglob("*.jsonl"):
+            offset = self.db.get_watermark(f"hook_claude_{jsonl_path.stem}")
+            state[str(jsonl_path)] = (0.0, int(offset or 0))
+        if state:
+            log.info("[%s] seeded %d transcripts for backfill", self.name, len(state))
+        return state
 
     def collect(self) -> None:
         projects_dir = config.CLAUDE_PROJECTS_DIR

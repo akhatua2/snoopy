@@ -50,10 +50,14 @@ class BatteryCollector(BaseCollector):
         self._last_source: str | None = None
 
     def collect(self) -> None:
-        result = subprocess.run(
-            ["pmset", "-g", "batt"],
-            capture_output=True, text=True, timeout=5,
-        )
+        try:
+            result = subprocess.run(
+                ["pmset", "-g", "batt"],
+                capture_output=True, text=True, timeout=5,
+            )
+        except subprocess.TimeoutExpired:
+            log.debug("pmset timed out")  # usually a sleep/wake race
+            return
         if result.returncode != 0:
             return
 
