@@ -363,6 +363,22 @@ def cmd_menubar(args: argparse.Namespace) -> None:
     menubar_main()
 
 
+def cmd_journal(args: argparse.Namespace) -> None:
+    import datetime as dt
+
+    from snoopy.journal import write_journal
+
+    today = dt.date.today()
+    start = dt.date.fromisoformat(args.since) if args.since else today - dt.timedelta(days=args.days - 1)
+    end = dt.date.fromisoformat(args.until) if args.until else today
+
+    def progress(i, n, s):
+        print(f"  [{i}/{n}] {dt.datetime.fromtimestamp(s.start):%a %H:%M}  {s.title}")
+
+    for path in write_journal(start, end, progress):
+        print(f"wrote {path}")
+
+
 # ── Main ─────────────────────────────────────────────────────────────────
 
 
@@ -389,6 +405,13 @@ def main() -> None:
     p_logs.add_argument("-n", "--lines", type=int, default=30,
                         help="number of lines to show (default: 30)")
 
+    p_journal = sub.add_parser(
+        "journal", help="summarize activity into daily Markdown with a local model")
+    p_journal.add_argument("--days", type=int, default=1,
+                           help="number of days ending today (default: 1)")
+    p_journal.add_argument("--since", help="first day, YYYY-MM-DD (overrides --days)")
+    p_journal.add_argument("--until", help="last day, YYYY-MM-DD (default: today)")
+
     args = parser.parse_args()
 
     commands = {
@@ -400,6 +423,7 @@ def main() -> None:
         "status": cmd_status,
         "logs": cmd_logs,
         "menubar": cmd_menubar,
+        "journal": cmd_journal,
     }
 
     if args.command in commands:
