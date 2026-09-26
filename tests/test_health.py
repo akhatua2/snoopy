@@ -1,0 +1,106 @@
+"""Tests for the collector health/staleness checks."""
+
+import sqlite3
+import time
+
+import pytest
+
+from snoopy import health
+from snoopy.db import Database
+
+
+@pytest.fixture
+def db(tmp_path):
+    d = Database(path=tmp_path / "test.db")
+    d.open()
+    yield d
+    d.close()
+
+
+@pytest.fixture
+def conn(db):
+    return db._ensure_conn()
+
+
+def _insert_row(conn, table, ts):
+    conn.execute(f"INSERT INTO {table} (timestamp) VALUES (?)", (ts,))
+    conn.commit()
+
+
+class TestSourceBackedChecks:
+    def test_stale_when_source_far_ahead_of_last_row(self, conn, tmp_path, monkeypatch):
+        src = tmp_path / "History"
+        src.write_text("x")
+        now = time.time()
+        old_time = now - 10 * 3600
+        import os
+        os.utime(src, (now, now))
+        _insert_row(conn, "browser_events", old_time)
+
+        checks = (health.Check("browser (chrome)", "browser_events", (src,), 1),)
+        monkeypatch.setattr(health, "CHECKS", checks)
+        results = health.run_checks(conn, now=now)
+        assert results[0].status == "stale"
+
+    def test_ok_when_last_row_matches_source(self, conn, tmp_path, monkeypatch):
+        src = tmp_path / "History"
+        src.write_text("x")
+        now = time.time()
+        import os
+        os.utime(src, (now, now))
+        _insert_row(conn, "browser_events", now - 60)
+
+        checks = (health.Check("browser (chrome)", "browser_events", (src,), 1),)
+        monkeypatch.setattr(health, "CHECKS", checks)
+        results = health.run_checks(conn, now=now)
+        assert results[0].status == "ok"
+
+    def test_unknown_when_source_does_not_exist(self, conn, tmp_path, monkeypatch):
+        checks = (health.Check("browser (arc)", "browser_events", (tmp_path / "nope",), 1),)
+        monkeypatch.setattr(health, "CHECKS", checks)
+        results = health.run_checks(conn)
+        assert results[0].status == "unknown"
+
+
+class TestNoSourceChecks:
+    def test_stale_when_daemon_alive_but_collector_silent(self, conn, monkeypatch):
+        now = time.time()
+        conn.execute(
+            "INSERT INTO daemon_health (timestamp, event_type) VALUES (?, 'heartbeat')",
+            (now - 60,),
+        )
+        _insert_row(conn, "window_events", now - 20 * 3600)
+        conn.commit()
+
+        checks = (health.Check("window", "window_events", None, 6),)
+        monkeypatch.setattr(health, "CHECKS", checks)
+        results = health.run_checks(conn, now=now)
+        assert results[0].status == "stale"
+
+    def test_unknown_when_daemon_was_not_running(self, conn, monkeypatch):
+        now = time.time()
+        _insert_row(conn, "window_events", now - 20 * 3600)
+
+        checks = (health.Check("window", "window_events", None, 6),)
+        monkeypatch.setattr(health, "CHECKS", checks)
+        results = health.run_checks(conn, now=now)
+        # No heartbeats at all recorded: can't distinguish "daemon down" from
+        # "collector broken", so this must not be reported as a confirmed failure.
+        assert results[0].status == "unknown"
+
+    def test_ok_when_recent_data(self, conn, monkeypatch):
+        now = time.time()
+        _insert_row(conn, "window_events", now - 60)
+
+        checks = (health.Check("window", "window_events", None, 6),)
+        monkeypatch.setattr(health, "CHECKS", checks)
+        results = health.run_checks(conn, now=now)
+        assert results[0].status == "ok"
+
+
+class TestRealChecks:
+    def test_default_checks_run_without_error(self, conn):
+        results = health.run_checks(conn)
+        names = {r.name for r in results}
+        assert "browser (chrome)" in names
+        assert all(r.status in ("ok", "stale", "no_data", "unknown") for r in results)
