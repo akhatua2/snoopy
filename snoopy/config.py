@@ -32,6 +32,8 @@ PID_PATH = DATA_DIR / "snoopy.pid"
 
 # ── Collection intervals (seconds) ────────────────────────────────────
 WINDOW_INTERVAL = 2
+WINDOW_ACTIVE_IDLE_S = 60  # input within this window counts as active time
+WINDOW_EXCLUDED_APPS = frozenset({"loginwindow", "ScreenSaverEngine"})
 BROWSER_INTERVAL = 30
 SHELL_INTERVAL = 10
 MEDIA_INTERVAL = 5
@@ -64,7 +66,25 @@ SLACK_HELPER = Path(__file__).resolve().parent.parent / "helpers" / "slack_helpe
 WHATSAPP_INTERVAL = 2
 WHATSAPP_HELPER = Path(__file__).resolve().parent.parent / "helpers" / "whatsapp_helper"
 PAGECONTENT_INTERVAL = 2
+PAGECONTENT_DEEP_REFETCH_S = 5
+PAGECONTENT_DEEP_DOMAINS = frozenset({
+    "chatgpt.com", "chat.com",
+    "claude.ai",
+    "gemini.google.com",
+    "aistudio.google.com",
+    "mail.google.com",
+    "docs.google.com",
+    "linkedin.com", "www.linkedin.com",
+    "www.instagram.com",
+    "x.com", "twitter.com",
+    "www.youtube.com",
+})
 DOCK_INTERVAL = 5
+
+# ── Journal (local LLM summaries) ─────────────────────────────────────
+OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
+JOURNAL_MODEL = os.environ.get("SNOOPY_JOURNAL_MODEL", "qwen3:4b")
+JOURNAL_KEEP_ALIVE = "30s"  # how long the model stays in RAM after a request
 DOCK_HELPER = Path(__file__).resolve().parent.parent / "helpers" / "dock_helper"
 CHROME_HELPER = Path(__file__).resolve().parent.parent / "helpers" / "chrome_helper"
 
@@ -119,6 +139,7 @@ FS_EXCLUDED_PATTERNS = (
     "/.git/ORIG_HEAD",
     "/.git/modules/",
     "/__pycache__/",
+    "/.pytest_cache/",
     "/.DS_Store",
     # Build artifacts
     "/target/",          # Rust

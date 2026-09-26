@@ -12,6 +12,7 @@ import os
 import signal
 import sys
 import time
+from logging.handlers import RotatingFileHandler
 
 from snoopy.buffer import EventBuffer
 from snoopy.collectors.applifecycle import AppLifecycleCollector
@@ -19,17 +20,16 @@ from snoopy.collectors.audio import AudioCollector
 from snoopy.collectors.battery import BatteryCollector
 from snoopy.collectors.browser import BrowserCollector
 from snoopy.collectors.calendar import CalendarCollector
+from snoopy.collectors.claude import ClaudeCollector
 from snoopy.collectors.clipboard import ClipboardCollector
 from snoopy.collectors.dock import DockCollector
 from snoopy.collectors.filesystem import FilesystemCollector
 from snoopy.collectors.location import LocationCollector
 from snoopy.collectors.mail import MailCollector
-from snoopy.collectors.media import MediaCollector
 from snoopy.collectors.messages import MessagesCollector
 from snoopy.collectors.network import NetworkCollector
 from snoopy.collectors.notes import NotesCollector
 from snoopy.collectors.notifications import NotificationCollector
-from snoopy.collectors.oura import OuraCollector
 from snoopy.collectors.pagecontent import PageContentCollector
 from snoopy.collectors.reminders import RemindersCollector
 from snoopy.collectors.shell import ShellCollector
@@ -55,7 +55,7 @@ ALL_COLLECTORS = [
     LocationCollector,
     BrowserCollector,
     ShellCollector,
-    MediaCollector,
+    ClaudeCollector,
     WifiCollector,
     ClipboardCollector,
     NetworkCollector,
@@ -67,7 +67,6 @@ ALL_COLLECTORS = [
     AppLifecycleCollector,
     BatteryCollector,
     CalendarCollector,
-    OuraCollector,
     MailCollector,
     NotesCollector,
     RemindersCollector,
@@ -81,13 +80,17 @@ ALL_COLLECTORS = [
 
 def _setup_logging() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+    handlers: list[logging.Handler] = [
+        RotatingFileHandler(str(LOG_PATH), maxBytes=20_000_000, backupCount=3),
+    ]
+    # Under launchd, stderr is an unrotated file that would duplicate every
+    # line of LOG_PATH; only echo to it when attached to a terminal.
+    if sys.stderr.isatty():
+        handlers.append(logging.StreamHandler(sys.stderr))
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-        handlers=[
-            logging.FileHandler(str(LOG_PATH)),
-            logging.StreamHandler(sys.stderr),
-        ],
+        handlers=handlers,
     )
 
 

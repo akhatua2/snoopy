@@ -7,8 +7,9 @@
 // Captures: headings, paragraphs, links, input fields, button labels, image alt text.
 //
 // Usage:
-//   chrome_helper content [output_file]  → scrape visible page content
-//   chrome_helper check                  → check if Chrome is running
+//   chrome_helper content [output_file]               → scrape visible page content
+//   chrome_helper content --deep=d1,d2 [output_file]  → deep scrape for matching domains
+//   chrome_helper check                               → check if Chrome is running
 //
 // Build:
 //   swiftc chrome_helper.swift -o chrome_helper
@@ -162,6 +163,76 @@ func gatherText(_ e: AXUIElement, _ parts: inout [String], depth: Int) {
     }
 }
 
+// ── Deep Content Extraction ─────────────────────────────────────────
+
+func extractPageContentDeep(_ webArea: AXUIElement) -> [ContentItem] {
+    var items: [ContentItem] = []
+    var seen = Set<String>()
+    walkContentDeep(webArea, &items, &seen, depth: 0)
+    return items
+}
+
+func walkContentDeep(_ e: AXUIElement, _ items: inout [ContentItem], _ seen: inout Set<String>, depth: Int) {
+    if depth > 100 { return }
+
+    let role = axStr(e, "AXRole")
+    let value = axStr(e, "AXValue")
+    let title = axStr(e, "AXTitle")
+    let desc = axStr(e, "AXDescription")
+
+    // Capture text from any node that has it
+    for raw in [value, title, desc] {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty && !seen.contains(trimmed) {
+            seen.insert(trimmed)
+            let type: String
+            switch role {
+            case "AXHeading": type = "heading"
+            case "AXStaticText": type = "text"
+            case "AXLink": type = "link"
+            case "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox": type = "input"
+            case "AXButton": type = "button"
+            case "AXImage": type = "image"
+            default: type = "text"
+            }
+            items.append(ContentItem(type: type, text: trimmed))
+        }
+    }
+
+    // Also check for deep static text in heading/link nodes
+    if role == "AXHeading" || role == "AXLink" {
+        let collected = collectTextDeep(e)
+        let trimmed = collected.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty && !seen.contains(trimmed) {
+            seen.insert(trimmed)
+            let type = role == "AXHeading" ? "heading" : "link"
+            items.append(ContentItem(type: type, text: trimmed))
+        }
+    }
+
+    // Always recurse — never return early
+    for child in axChildren(e) {
+        walkContentDeep(child, &items, &seen, depth: depth + 1)
+    }
+}
+
+func collectTextDeep(_ e: AXUIElement) -> String {
+    var parts: [String] = []
+    gatherTextDeep(e, &parts, depth: 0)
+    return parts.joined(separator: " ")
+}
+
+func gatherTextDeep(_ e: AXUIElement, _ parts: inout [String], depth: Int) {
+    if depth > 50 { return }
+    let val = axStr(e, "AXValue").trimmingCharacters(in: .whitespacesAndNewlines)
+    if !val.isEmpty { parts.append(val) }
+    let title = axStr(e, "AXTitle").trimmingCharacters(in: .whitespacesAndNewlines)
+    if !title.isEmpty { parts.append(title) }
+    for child in axChildren(e) {
+        gatherTextDeep(child, &parts, depth: depth + 1)
+    }
+}
+
 // ── Output ───────────────────────────────────────────────────────────
 
 func writeOutput(_ str: String, toFile path: String?) {
@@ -183,7 +254,7 @@ func toJSON(_ obj: Any) -> String {
 
 // ── Commands ─────────────────────────────────────────────────────────
 
-func scrapeContent(outFile: String?) {
+func scrapeContent(outFile: String?, deepDomains: Set<String> = []) {
     guard let pid = findChromePid() else {
         writeOutput(toJSON(["error": "chrome_not_running"]), toFile: outFile)
         return
@@ -198,6 +269,12 @@ func scrapeContent(outFile: String?) {
     }
 
     let mainWindow = windows[0]
+
+    // Never read incognito windows.
+    if axStr(mainWindow, "AXTitle").contains("(Incognito)") {
+        writeOutput(toJSON(["error": "private_window"]), toFile: outFile)
+        return
+    }
 
     // Find WebArea — retry with sleep if AXEnhancedUserInterface just took effect
     var webArea = findByRole(mainWindow, "AXWebArea")
@@ -221,17 +298,27 @@ func scrapeContent(outFile: String?) {
         }
     }
     let pageTitle = axStr(wa, "AXTitle")
-    let contentItems = extractPageContent(wa)
+
+    // Check if URL domain matches a deep scrape domain
+    var useDeep = false
+    if !deepDomains.isEmpty, let urlObj = URL(string: url), let host = urlObj.host {
+        useDeep = deepDomains.contains(host)
+    }
+
+    let contentItems = useDeep ? extractPageContentDeep(wa) : extractPageContent(wa)
 
     let contentArray = contentItems.map { item -> [String: String] in
         ["type": item.type, "text": item.text]
     }
 
-    let result: [String: Any] = [
+    var result: [String: Any] = [
         "url": url,
         "title": pageTitle,
         "content": contentArray,
     ]
+    if useDeep {
+        result["deep"] = true
+    }
 
     writeOutput(toJSON(result), toFile: outFile)
 }
@@ -245,14 +332,28 @@ func checkChrome(outFile: String?) {
 
 let args = CommandLine.arguments
 let command = args.count > 1 ? args[1] : "content"
-let outFile: String? = args.count > 2 ? args[2] : nil
+
+// Parse remaining args: --deep=domain1,domain2 and optional output file
+var deepDomains = Set<String>()
+var outFile: String? = nil
+for i in 2..<args.count {
+    if args[i].hasPrefix("--deep=") {
+        let raw = String(args[i].dropFirst("--deep=".count))
+        for d in raw.split(separator: ",") {
+            let trimmed = d.trimmingCharacters(in: .whitespaces)
+            if !trimmed.isEmpty { deepDomains.insert(trimmed) }
+        }
+    } else {
+        outFile = args[i]
+    }
+}
 
 switch command {
 case "content":
-    scrapeContent(outFile: outFile)
+    scrapeContent(outFile: outFile, deepDomains: deepDomains)
 case "check":
     checkChrome(outFile: outFile)
 default:
-    fputs("usage: chrome_helper [content|check] [output_file]\n", stderr)
+    fputs("usage: chrome_helper [content|check] [--deep=d1,d2] [output_file]\n", stderr)
     exit(1)
 }

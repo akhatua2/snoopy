@@ -8,6 +8,7 @@ Logs one row per app/window switch. Each row includes:
 """
 
 import logging
+import re
 import subprocess
 import time
 
@@ -25,9 +26,16 @@ _CHROMIUM_BUNDLE_IDS = {
     "company.thebrowser.Browser",  # Arc
 }
 
+PRIVATE_WINDOW_TITLE = "(private window)"
+# Title suffixes browsers add to private windows
+_PRIVATE_TITLE_RE = re.compile(r"\((Incognito|Private Browsing)\)|— Private Browsing$|Private Browsing$")
+
 _CHROMIUM_TAB_SCRIPTS = {
     "com.google.Chrome": (
-        'tell application "Google Chrome" to get title of active tab of front window'
+        'tell application "Google Chrome"\n'
+        f'if mode of front window is "incognito" then return "{PRIVATE_WINDOW_TITLE}"\n'
+        'return title of active tab of front window\n'
+        'end tell'
     ),
     "company.thebrowser.Browser": (
         'tell application "Arc" to get title of active tab of front window'
@@ -99,6 +107,18 @@ class WindowCollector(BaseCollector):
         self._last_bundle: str | None = None
         self._last_display: str = ""
         self._last_ts: float = 0.0
+        self._last_tick: float = 0.0
+        self._active_s: float = 0.0
+
+    def _tick_active(self, now: float) -> None:
+        """Credit the time since the last poll to the current window if the
+        user touched keyboard or mouse recently; duration_s alone counts
+        hours spent away from the desk with the window still focused."""
+        if self._last_tick:
+            idle = min(_get_keyboard_idle(), _get_mouse_idle())
+            if idle < config.WINDOW_ACTIVE_IDLE_S:
+                self._active_s += min(now - self._last_tick, config.WINDOW_ACTIVE_IDLE_S)
+        self._last_tick = now
 
     def collect(self) -> None:
         workspace = NSWorkspace.sharedWorkspace()
@@ -114,9 +134,25 @@ class WindowCollector(BaseCollector):
         if not title and bundle_id in _CHROMIUM_BUNDLE_IDS:
             title = _get_chromium_tab_title(bundle_id)
 
+        # Never record what is open in private / incognito windows
+        if title and _PRIVATE_TITLE_RE.search(title):
+            title = PRIVATE_WINDOW_TITLE
+
         # Strip browser audio indicator (🔊) from titles
         if title and "🔊" in title:
             title = title.replace("🔊", "").strip()
+
+        now = time.time()
+        self._tick_active(now)
+
+        # Lock screen / screensaver: close out the previous window without
+        # crediting it (or the lock screen itself) with the time away.
+        if app_name in config.WINDOW_EXCLUDED_APPS:
+            if self._last_app:
+                self._emit_previous(now, _get_keyboard_idle(), _get_mouse_idle())
+                self._last_app = self._last_title = None
+                self._last_ts = 0.0
+            return
 
         # Deduplicate: skip if same app + title
         if app_name == self._last_app and title == self._last_title:
@@ -126,33 +162,38 @@ class WindowCollector(BaseCollector):
         if app_name == self._last_app and not title and self._last_title:
             return
 
-        now = time.time()
-        duration = now - self._last_ts if self._last_ts else 0.0
-
         # Snapshot input state at the moment of switch
         kb_idle = _get_keyboard_idle()
         mouse_idle = _get_mouse_idle()
         display = _get_display_for_window(bounds)
 
-        # Emit the *previous* window's event with duration and input state at departure
-        if self._last_app and self._last_ts:
-            self.buffer.push(Event(
-                table="window_events",
-                columns=[
-                    "timestamp", "app_name", "window_title", "bundle_id",
-                    "duration_s", "keyboard_idle_s", "mouse_idle_s", "display_id",
-                ],
-                values=(
-                    self._last_ts, self._last_app, self._last_title, self._last_bundle,
-                    duration, kb_idle, mouse_idle, self._last_display,
-                ),
-            ))
+        self._emit_previous(now, kb_idle, mouse_idle)
 
         self._last_app = app_name
         self._last_title = title
         self._last_bundle = bundle_id
         self._last_display = display
         self._last_ts = now
+        self._active_s = 0.0
+
+    def _emit_previous(self, now: float, kb_idle: float, mouse_idle: float) -> None:
+        """Emit the *previous* window's event with duration and input state at departure."""
+        duration = now - self._last_ts if self._last_ts else 0.0
+        if self._last_app and self._last_ts:
+            self.buffer.push(Event(
+                table="window_events",
+                columns=[
+                    "timestamp", "app_name", "window_title", "bundle_id",
+                    "duration_s", "keyboard_idle_s", "mouse_idle_s", "display_id",
+                    "active_s",
+                ],
+                values=(
+                    self._last_ts, self._last_app, self._last_title, self._last_bundle,
+                    duration, kb_idle, mouse_idle, self._last_display,
+                    min(self._active_s, duration),
+                ),
+            ))
+        self._active_s = 0.0
 
     @staticmethod
     def _get_frontmost_window_info(app_pid: int = 0) -> tuple[str, dict]:

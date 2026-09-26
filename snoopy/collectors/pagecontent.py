@@ -42,10 +42,12 @@ def _chrome_is_frontmost() -> bool:
 
 
 def _fetch_page_content() -> dict | None:
+    cmd = [str(config.CHROME_HELPER), "content"]
+    if config.PAGECONTENT_DEEP_DOMAINS:
+        cmd.append("--deep=" + ",".join(sorted(config.PAGECONTENT_DEEP_DOMAINS)))
     try:
         result = subprocess.run(
-            [str(config.CHROME_HELPER), "content"],
-            capture_output=True, text=True, timeout=10,
+            cmd, capture_output=True, text=True, timeout=15,
         )
     except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
         return None
@@ -75,6 +77,7 @@ class PageContentCollector(BaseCollector):
         self._last_snapshot_key: str | None = None
         self._was_frontmost: bool = False
         self._last_fetch_ts: float = 0
+        self._last_was_deep: bool = False
 
     def _emit(self, data: dict) -> None:
         content = data.get("content", [])
@@ -82,6 +85,10 @@ class PageContentCollector(BaseCollector):
         title = data.get("title", "")
 
         if not content and not url:
+            return
+        # Browser chrome (new tab, omnibox popup, settings, password manager)
+        # is not user content.
+        if url.startswith("chrome://"):
             return
 
         key = json.dumps({"u": url, "c": content}, sort_keys=True)
@@ -118,7 +125,8 @@ class PageContentCollector(BaseCollector):
 
         now = time.time()
 
-        if self._was_frontmost and (now - self._last_fetch_ts) < _REFETCH_S:
+        refetch_s = config.PAGECONTENT_DEEP_REFETCH_S if self._last_was_deep else _REFETCH_S
+        if self._was_frontmost and (now - self._last_fetch_ts) < refetch_s:
             return
 
         self._was_frontmost = True
@@ -128,4 +136,5 @@ class PageContentCollector(BaseCollector):
         if not data or "error" in data:
             return
 
+        self._last_was_deep = bool(data.get("deep"))
         self._emit(data)
