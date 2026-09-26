@@ -168,3 +168,4 @@ NETWORK_LSOF_TIMEOUT = 5  # seconds
 
 # ── Daemon health ──────────────────────────────────────────────────────
 HEALTH_HEARTBEAT_INTERVAL = 60
+HEALTH_CHECK_INTERVAL = 3600  # how often to run collector staleness checks

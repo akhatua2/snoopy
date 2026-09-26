@@ -363,6 +363,39 @@ def cmd_menubar(args: argparse.Namespace) -> None:
     menubar_main()
 
 
+def cmd_health(args: argparse.Namespace) -> None:
+    import datetime as dt
+
+    from snoopy.health import run_checks
+
+    if not DB_PATH.exists():
+        print("No database yet.")
+        return
+
+    conn = sqlite3.connect(str(DB_PATH))
+    results = run_checks(conn)
+    conn.close()
+
+    icons = {"ok": "✓", "stale": "✗", "no_data": "✗", "unknown": "?"}
+    print("\n  snoopy health\n  ──────────────────\n")
+    any_stale = False
+    for r in results:
+        age = ""
+        if r.last_row is not None:
+            hrs = (dt.datetime.now().timestamp() - r.last_row) / 3600
+            age = f"last row {hrs:.1f}h ago"
+        elif r.status != "unknown":
+            age = "no rows ever"
+        line = f"  {icons[r.status]}  {r.name:<20} {r.status:<8} {age}"
+        print(line)
+        if r.note and r.status != "ok":
+            print(f"       {r.note}")
+        any_stale = any_stale or r.stale
+    print()
+    if any_stale:
+        raise SystemExit(1)
+
+
 def cmd_journal(args: argparse.Namespace) -> None:
     import datetime as dt
 
@@ -405,6 +438,8 @@ def main() -> None:
     p_logs.add_argument("-n", "--lines", type=int, default=30,
                         help="number of lines to show (default: 30)")
 
+    sub.add_parser("health", help="check whether every collector is still recording")
+
     p_journal = sub.add_parser(
         "journal", help="summarize activity into daily Markdown with a local model")
     p_journal.add_argument("--days", type=int, default=1,
@@ -424,6 +459,7 @@ def main() -> None:
         "logs": cmd_logs,
         "menubar": cmd_menubar,
         "journal": cmd_journal,
+        "health": cmd_health,
     }
 
     if args.command in commands:

@@ -15,6 +15,7 @@ import time
 from logging.handlers import RotatingFileHandler
 
 from snoopy.buffer import EventBuffer
+from snoopy.health import run_checks
 from snoopy.collectors.applifecycle import AppLifecycleCollector
 from snoopy.collectors.audio import AudioCollector
 from snoopy.collectors.battery import BatteryCollector
@@ -40,6 +41,7 @@ from snoopy.collectors.wifi import WifiCollector
 from snoopy.collectors.window import WindowCollector
 from snoopy.collectors.zoom import ZoomCollector
 from snoopy.config import (
+    HEALTH_CHECK_INTERVAL,
     BUFFER_FLUSH_INTERVAL,
     DATA_DIR,
     HEALTH_HEARTBEAT_INTERVAL,
@@ -176,6 +178,8 @@ class Daemon:
 
     def _run_flush_loop(self) -> None:
         last_heartbeat = time.time()
+        last_health_check = 0.0
+        stale_last_seen: set[str] = set()
         while self._running:
             time.sleep(BUFFER_FLUSH_INTERVAL)
             if self.buffer:
@@ -185,6 +189,51 @@ class Daemon:
             if now - last_heartbeat >= HEALTH_HEARTBEAT_INTERVAL:
                 self.db.log_health(now, "heartbeat")
                 last_heartbeat = now
+
+            if now - last_health_check >= HEALTH_CHECK_INTERVAL:
+                last_health_check = now
+                self._check_collector_health(now, stale_last_seen)
+
+    def _check_collector_health(self, now: float, stale_last_seen: set[str]) -> None:
+        """Flag collectors that have gone quiet despite fresh source data.
+
+        Logged to daemon_health every run (visible via `snoopy health`); a
+        macOS notification fires only when a collector newly becomes stale,
+        not on every hourly recheck, so this doesn't nag.
+        """
+        try:
+            conn = self.db._ensure_conn()
+            results = run_checks(conn, now=now)
+        except Exception:
+            log.exception("collector health check failed")
+            return
+
+        stale_now = {r.name for r in results if r.stale}
+        newly_stale = stale_now - stale_last_seen
+        stale_last_seen.clear()
+        stale_last_seen.update(stale_now)
+
+        for r in results:
+            if r.stale:
+                self.db.log_health(now, "collector_stale", details=r.name)
+
+        if newly_stale:
+            names = ", ".join(sorted(newly_stale))
+            log.warning("collectors newly stale: %s", names)
+            self._notify(
+                "Snoopy: collector stuck",
+                f"{names} — run `snoopy health` for details",
+            )
+
+    @staticmethod
+    def _notify(title: str, message: str) -> None:
+        try:
+            import subprocess
+            script = f'display notification {message!r} with title {title!r}'
+            subprocess.run(["osascript", "-e", script], timeout=5,
+                          capture_output=True)
+        except Exception:
+            log.exception("failed to show health notification")
 
     def _handle_signal(self, signum, frame) -> None:
         log.info("received signal %d", signum)
