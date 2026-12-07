@@ -152,26 +152,32 @@ Prompt rules (most already in journal.py):
 with the same project merge into a block, and time per project is a sum. One
 small Luna call writes the day overview, as journal.py does today.
 
-**When it runs.**
+**When it runs: as you go.** A worker in the daemon wakes every ~1–2 min:
 
-- Every ~30 min (Flex, half price): write notes for new visits, then label
-  sessions that have closed. The panel's live view (the slot where Linus used
-  to be) shows the latest notes, the current block and today's time per
-  project.
-- Nightly (Batch, half price): the day overview and the Markdown journal file.
-- Labels are cached by a hash of their inputs, so re-runs cost nothing.
+- A window visit just ended: its frames are complete, write its note.
+- A long visit still going: a partial note every ~8 frames or ~10 min.
+- Each new note joins the current session; the session's label is
+  provisional and refreshed as notes arrive (text only, cheap), then final
+  when the session closes (5 min gap or 45 min).
+- If the new session's project matches the last one, the block grows; time
+  per project is a running sum. Only the day's written overview waits for
+  the end of the day.
+
+So the panel's live view (the slot where Linus used to be) shows a visit's
+note within a couple of minutes of leaving it, plus the current block, e.g.
+"Snoopy · 2 h 10 m · testing the incognito blackout". Calls use Flex (half
+price, may take a minute or two) and fall back to standard if Flex is busy.
+Labels are cached by a hash of their inputs, so re-runs cost nothing.
 
 **Cost**, using my own estimates (Luna's image tokens aren't measured yet):
 reading every frame is the big part, ~300–600 frames a day at maybe ~1.5k
-tokens each plus their logs, about 1M input tokens. At $0.10/M, halved by
-Flex/Batch, that's roughly $0.05–0.10 a day. Sessions and the day are text
-only and cost much less.
+tokens each plus their logs, about 1M input tokens, plus the provisional
+session labels. At $0.10/M, halved by Flex, roughly $0.10–0.20 a day.
 
 ## Model interface
 
-One small interface with a provider behind it: OpenAI GPT-6 Luna first (Flex
-for the 30 min runs, Batch nightly), the existing Ollama path as a local
-fallback. The API key lives in `.env` as `OPENAI_API_KEY`.
+One small interface with a provider behind it: OpenAI GPT-6 Luna first (Flex,
+falling back to standard), the existing Ollama path as a local fallback. The API key lives in `.env` as `OPENAI_API_KEY`.
 
 ## Storage
 

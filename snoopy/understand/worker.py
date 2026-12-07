@@ -1,0 +1,140 @@
+"""The understanding worker: reads the screen and labels your day as you go.
+
+Every pass (`UNDERSTAND_INTERVAL`, 90 s) it does two things, cheapest first:
+
+1. Notes. Runs of frames that are ready (you moved on, the run is full, or
+   it has waited `NOTE_OPEN_WAIT_S`) are read by the model, one call each.
+2. Sessions. Today's sessions are rebuilt from the window log. A finished
+   session (no activity for `SESSION_GAP_S`) is labelled once, after its
+   frames are noted; the session you're in now gets a provisional label at
+   most every `SESSION_RELABEL_S`, which the final one replaces.
+
+Blocks and time per project are read off the labelled sessions on demand
+(`journal.blocks`), so they need no calls of their own. Without an API key
+the worker does nothing. After a failed call it waits `_BACKOFF_S` before
+trying again, so a bad key or an outage costs one request, not one per pass.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import logging
+import sqlite3
+import time
+
+import snoopy.config as config
+from snoopy import journal
+from snoopy.collectors.base import BaseCollector
+from snoopy.understand import notes
+from snoopy.understand.provider import get_provider
+
+log = logging.getLogger(__name__)
+
+_BACKOFF_S = 600
+
+
+def recorder(conn: sqlite3.Connection, model: str):
+    """An `on_call` hook that writes each call to model_calls."""
+    def record(purpose, usage, ok):
+        conn.execute(
+            """INSERT INTO model_calls (timestamp, purpose, model, tier, input_tokens,
+                                         output_tokens, cost_usd, seconds, ok)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (time.time(), purpose, model, usage.tier, usage.input_tokens,
+             usage.output_tokens, usage.cost_usd, usage.seconds, int(ok)))
+        conn.commit()
+    return record
+
+
+def spend(conn: sqlite3.Connection, since: float) -> list[tuple]:
+    """(purpose, calls, failed, input tokens, output tokens, dollars) since `since`."""
+    return conn.execute(
+        """SELECT purpose, COUNT(*), SUM(ok = 0), SUM(input_tokens), SUM(output_tokens),
+                  SUM(cost_usd)
+           FROM model_calls WHERE timestamp >= ? GROUP BY purpose ORDER BY purpose""",
+        (since,)).fetchall()
+
+
+def _midnight(now: float) -> float:
+    d = dt.datetime.fromtimestamp(now).date()
+    return dt.datetime.combine(d, dt.time()).timestamp()
+
+
+class Understander:
+    """One pass of the work, separate from the collector so it can be tested."""
+
+    def __init__(self, conn: sqlite3.Connection, provider, load_image=None):
+        self.conn = conn
+        self.provider = provider
+        self.load_image = load_image
+        self.relabelled_at = 0.0
+        self.open_start: float | None = None
+        self.failed_at = 0.0
+
+    def step(self, now: float) -> dict:
+        done = {"notes": 0, "labels": 0}
+        if now - self.failed_at < _BACKOFF_S:
+            return done
+        try:
+            done["notes"] = notes.write_notes(self.conn, self.provider, now,
+                                             load_image=self.load_image)
+            done["labels"] = self._label(now)
+        except Exception as e:  # noqa: BLE001 - keep the daemon alive
+            self.failed_at = now
+            log.warning("[understand] pass failed, pausing %d min: %s", _BACKOFF_S // 60, e)
+        return done
+
+    def _label(self, now: float) -> int:
+        sessions = journal.build_sessions(self.conn, _midnight(now), now)
+        if not sessions:
+            return 0
+        unread = self.conn.execute(
+            "SELECT MAX(timestamp) FROM screen_frames WHERE note_id IS NULL AND path IS NOT NULL"
+        ).fetchone()[0]
+        # Wait for a session's frames to be read before labelling it.
+        oldest_unread = self.conn.execute(
+            "SELECT MIN(timestamp) FROM screen_frames WHERE note_id IS NULL AND path IS NOT NULL"
+        ).fetchone()[0] if unread else None
+
+        last = sessions[-1]
+        is_open = now - last.end < journal.SESSION_GAP_S
+        closed = sessions[:-1] if is_open else sessions
+        closed = [s for s in closed if oldest_unread is None or s.end < oldest_unread]
+        calls = journal.label_sessions(self.conn, closed, provider=self.provider)
+
+        if is_open:
+            if self.open_start != last.start:  # a new session: label it soon
+                self.open_start, self.relabelled_at = last.start, 0.0
+            if now - self.relabelled_at >= config.SESSION_RELABEL_S:
+                calls += journal.label_sessions(self.conn, [last], provider=self.provider)
+                self.relabelled_at = now
+        return calls
+
+
+class UnderstandCollector(BaseCollector):
+    name = "understand"
+    interval = config.UNDERSTAND_INTERVAL
+
+    def setup(self) -> None:
+        self._worker: Understander | None = None
+        provider = get_provider()
+        if provider is None:
+            log.info("[understand] no OPENAI_API_KEY, screen understanding is off")
+            return
+        # Opened in setup (main thread), used only by the collector thread.
+        conn = sqlite3.connect(self.db.path, timeout=30, check_same_thread=False)
+        journal.ensure_schema(conn)
+        provider.on_call = recorder(conn, provider.model)
+        self._worker = Understander(conn, provider)
+
+    def collect(self) -> None:
+        if self._worker is None:
+            return
+        done = self._worker.step(time.time())
+        if done["notes"] or done["labels"]:
+            log.info("[understand] %d notes, %d session labels", done["notes"], done["labels"])
+
+    def teardown(self) -> None:
+        w = getattr(self, "_worker", None)
+        if w is not None:
+            w.conn.close()

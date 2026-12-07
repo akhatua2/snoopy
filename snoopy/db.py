@@ -32,7 +32,7 @@ _VALID_TABLES = frozenset({
     "calendar_changes", "oura_daily", "mail_events", "note_events",
     "reminder_events", "zoom_events", "slack_events",
     "whatsapp_events", "page_content_events", "dock_events",
-    "screen_frames",
+    "screen_frames", "screen_notes", "model_calls",
     "collector_state", "daemon_health",
 })
 
@@ -423,9 +423,39 @@ CREATE TABLE IF NOT EXISTS screen_frames (
     width INTEGER,
     height INTEGER,
     bytes INTEGER,
-    hidden_windows INTEGER  -- private windows blacked out in this frame
+    hidden_windows INTEGER, -- private windows blacked out in this frame
+    note_id INTEGER         -- the screen_notes row that read this frame
 );
 CREATE INDEX IF NOT EXISTS idx_screen_frames_ts ON screen_frames(timestamp);
+
+CREATE TABLE IF NOT EXISTS screen_notes (
+    id INTEGER PRIMARY KEY,
+    start_ts REAL NOT NULL,
+    end_ts REAL NOT NULL,
+    app_name TEXT,
+    did TEXT,               -- what you did, in one or two sentences
+    entities TEXT,          -- JSON list of specific names
+    kind TEXT,
+    model TEXT,
+    input_tokens INTEGER,
+    output_tokens INTEGER,
+    created_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_screen_notes_start ON screen_notes(start_ts);
+
+CREATE TABLE IF NOT EXISTS model_calls (
+    id INTEGER PRIMARY KEY,
+    timestamp REAL NOT NULL,
+    purpose TEXT,              -- screen_note | session_label
+    model TEXT,
+    tier TEXT,                 -- the tier the call was billed at
+    input_tokens INTEGER,
+    output_tokens INTEGER,
+    cost_usd REAL,
+    seconds REAL,
+    ok INTEGER                 -- 0 for a failed call
+);
+CREATE INDEX IF NOT EXISTS idx_model_calls_ts ON model_calls(timestamp);
 
 CREATE TABLE IF NOT EXISTS collector_state (
     id INTEGER PRIMARY KEY,
@@ -513,6 +543,12 @@ class Database:
             # Working directory from the transcript (the remote path for ssh).
             conn.execute("ALTER TABLE claude_events ADD COLUMN cwd TEXT")
             log.info("migrated claude_events: added cwd")
+
+        cur = conn.execute("PRAGMA table_info(screen_frames)")
+        frame_cols = {row[1] for row in cur.fetchall()}
+        if frame_cols and "note_id" not in frame_cols:
+            conn.execute("ALTER TABLE screen_frames ADD COLUMN note_id INTEGER")
+            log.info("migrated screen_frames: added note_id")
 
         cur = conn.execute("PRAGMA table_info(slack_events)")
         slack_cols = {row[1] for row in cur.fetchall()}

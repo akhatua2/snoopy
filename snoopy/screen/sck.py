@@ -96,3 +96,20 @@ def write_heic(img, path: str, quality: float) -> int:
 
 def size(img) -> tuple[int, int]:
     return Quartz.CGImageGetWidth(img), Quartz.CGImageGetHeight(img)
+
+
+def jpeg_bytes(path: str, quality: float) -> bytes:
+    """Re-encode a stored frame as JPEG in memory (models don't take HEIC)."""
+    from Foundation import NSMutableData
+
+    src = Quartz.CGImageSourceCreateWithURL(NSURL.fileURLWithPath_(path), None)
+    if src is None:
+        raise OSError(f"cannot read {path}")
+    img = Quartz.CGImageSourceCreateImageAtIndex(src, 0, None)
+    data = NSMutableData.data()
+    dest = Quartz.CGImageDestinationCreateWithData(data, "public.jpeg", 1, None)
+    Quartz.CGImageDestinationAddImage(
+        dest, img, {Quartz.kCGImageDestinationLossyCompressionQuality: quality})
+    if not Quartz.CGImageDestinationFinalize(dest):
+        raise OSError(f"cannot encode {path}")
+    return bytes(data)

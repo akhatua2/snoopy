@@ -59,7 +59,8 @@ CREATE TABLE IF NOT EXISTS activity_sessions (
     summary TEXT,
     category TEXT,
     project TEXT,
-    apps TEXT
+    apps TEXT,
+    outcome TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_activity_sessions_start ON activity_sessions(start_ts);
 """
@@ -71,8 +72,10 @@ _LABEL_SCHEMA = {
         "summary": {"type": "string"},
         "category": {"type": "string", "enum": list(CATEGORIES)},
         "project": {"type": "string"},
+        "outcome": {"type": "string"},
     },
-    "required": ["title", "summary", "category", "project"],
+    "required": ["title", "summary", "category", "project", "outcome"],
+    "additionalProperties": False,
 }
 
 _LABEL_PROMPT = """You are writing one entry in {owner}'s private activity \
@@ -80,8 +83,10 @@ journal, based on raw logs of a short stretch of computer use. {owner} is the \
 reader; address them as "you". When {owner}'s own name appears in the logs \
 (author lists, accounts, profiles), that is them, not someone else.
 
-The logs are split into WHAT YOU DID, ON YOUR SCREEN and BACKGROUND. Only \
-WHAT YOU DID is your own action or writing. ON YOUR SCREEN is content you \
+The logs are split into WHAT YOU DID, SCREEN NOTES, ON YOUR SCREEN and \
+BACKGROUND. Only WHAT YOU DID is your own action or writing. SCREEN NOTES were \
+written from screenshots taken during the session; trust them for what was \
+on screen, and the logs for exact names and times. ON YOUR SCREEN is content you \
 looked at, usually written by other people: say you "read" or "looked at" it, \
 never that it is yours or that you wrote it. Ignore BACKGROUND unless it \
 clearly connects to what you did.
@@ -98,6 +103,8 @@ people and searches involved and what you did with them. Never combine \
 unrelated items into one claim and never add details that are not in the logs.
 - category: one of {categories}.
 - project: the project or topic this belongs to (short name), or "" if none.
+- outcome: what changed by the end (sent, merged, fixed, decided, drafted, \
+learned), in one short sentence, or "" if nothing visibly changed.
 
 Activity logs:
 {brief}"""
@@ -134,6 +141,7 @@ class Session:
     summary: str = ""
     category: str = ""
     project: str = ""
+    outcome: str = ""
 
     @property
     def top_apps(self) -> list[str]:
@@ -230,7 +238,19 @@ def _shorten(text: str, n: int) -> str:
     return text if len(text) <= n else text[: n - 1] + "…"
 
 
-def build_brief(conn: sqlite3.Connection, s: Session) -> str:
+def screen_notes(conn: sqlite3.Connection, start: float, end: float) -> list[str]:
+    """Notes read from screenshots that overlap [start, end], as brief lines."""
+    try:
+        rows = conn.execute(
+            "SELECT start_ts, app_name, did FROM screen_notes "
+            "WHERE end_ts >= ? AND start_ts <= ? ORDER BY start_ts", (start, end)).fetchall()
+    except sqlite3.OperationalError:  # no screen capture on this database
+        return []
+    return [f"{dt.datetime.fromtimestamp(max(ts, start)):%H:%M} {app}: {did}"
+            for ts, app, did in rows]
+
+
+def build_brief(conn: sqlite3.Connection, s: Session, notes: bool = True) -> str:
     """Collect everything that happened in the session window as plain text.
 
     Items are grouped by provenance (what you did / what was on screen /
@@ -362,8 +382,11 @@ def build_brief(conn: sqlite3.Connection, s: Session) -> str:
         f"Time: {dt.datetime.fromtimestamp(s.start):%a %b %d %H:%M}"
         f"-{dt.datetime.fromtimestamp(s.end):%H:%M}, {int(s.active_s / 60)} active minutes",
         "", "== WHAT YOU DID ==", *(did or ["(no direct actions logged)"]),
-        "", "== ON YOUR SCREEN ==", *seen,
     ]
+    note_lines = screen_notes(conn, s.start, s.end) if notes else []
+    if note_lines:
+        lines += ["", "== SCREEN NOTES (read from screenshots) ==", *note_lines]
+    lines += ["", "== ON YOUR SCREEN ==", *seen]
     if background:
         lines += ["", "== BACKGROUND (not necessarily looked at) ==", *background]
     return "\n".join(lines)[:BRIEF_MAX_CHARS]
@@ -405,45 +428,84 @@ def _post_chat(body: dict) -> str:
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(_SESSIONS_SCHEMA)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(activity_sessions)")}
+    if "outcome" not in cols:
+        conn.execute("ALTER TABLE activity_sessions ADD COLUMN outcome TEXT")
 
 
-def label_sessions(conn: sqlite3.Connection, sessions: list[Session], progress=None) -> None:
-    """Fill in title/summary/category/project, using the cache when possible."""
+def label_sessions(conn: sqlite3.Connection, sessions: list[Session], progress=None,
+                   provider=None) -> int:
+    """Fill in title/summary/category/project/outcome, using the cache when
+    possible. With a provider (see snoopy.understand.provider) it labels with
+    that model, otherwise with the local Ollama one. A session labelled again
+    as it grows replaces its earlier label. Returns how many model calls ran."""
     ensure_schema(conn)
+    model = provider.name if provider else config.JOURNAL_MODEL
+    calls = 0
     for i, s in enumerate(sessions):
         s.brief = build_brief(conn, s)
-        h = hashlib.sha256(
-            f"{config.JOURNAL_MODEL}\n{_LABEL_PROMPT}\n{s.brief}".encode()).hexdigest()
+        h = hashlib.sha256(f"{model}\n{_LABEL_PROMPT}\n{s.brief}".encode()).hexdigest()
         row = conn.execute(
-            "SELECT title, summary, category, project FROM activity_sessions WHERE brief_hash = ?",
-            (h,),
+            "SELECT title, summary, category, project, outcome FROM activity_sessions "
+            "WHERE brief_hash = ?", (h,),
         ).fetchone()
         if row:
-            s.title, s.summary, s.category, s.project = row
+            s.title, s.summary, s.category, s.project, s.outcome = (v or "" for v in row)
             continue
         prompt = _LABEL_PROMPT.format(
             owner=_owner(), categories=", ".join(CATEGORIES), brief=s.brief)
+        calls += 1
         try:
-            out = json.loads(_ollama(prompt, _LABEL_SCHEMA))
+            if provider:
+                out = provider.json(prompt, _LABEL_SCHEMA, "session_label")
+            else:
+                out = json.loads(_ollama(prompt, _LABEL_SCHEMA))
         except (OSError, ValueError, KeyError) as e:
             log.warning("labelling failed for session at %s: %s", s.start, e)
             continue
         s.title, s.summary = out["title"].strip(), out["summary"].strip()
         s.category, s.project = out["category"], out["project"].strip()
+        s.outcome = out.get("outcome", "").strip()
+        conn.execute("DELETE FROM activity_sessions WHERE start_ts = ?", (s.start,))
         conn.execute(
             """INSERT OR REPLACE INTO activity_sessions
                (start_ts, end_ts, active_s, brief_hash, model, title, summary,
-                category, project, apps)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (s.start, s.end, s.active_s, h, config.JOURNAL_MODEL, s.title,
-             s.summary, s.category, s.project, json.dumps(s.top_apps)),
+                category, project, apps, outcome)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (s.start, s.end, s.active_s, h, model, s.title,
+             s.summary, s.category, s.project, json.dumps(s.top_apps), s.outcome),
         )
         conn.commit()
         if progress:
             progress(i + 1, len(sessions), s)
+    return calls
 
 
 # ── 5: daily Markdown ───────────────────────────────────────────────────
+
+@dataclass
+class Block:
+    """Consecutive labelled sessions on the same project."""
+    project: str
+    start: float
+    end: float
+    active_s: float
+    sessions: list[Session]
+
+
+def blocks(sessions: list[Session]) -> list[Block]:
+    """Merge consecutive sessions with the same project (unlabelled or
+    project-less sessions stand alone)."""
+    out: list[Block] = []
+    for s in sessions:
+        prev = out[-1] if out else None
+        if prev and s.project and prev.project.lower() == s.project.lower():
+            prev.end, prev.active_s = s.end, prev.active_s + s.active_s
+            prev.sessions.append(s)
+        else:
+            out.append(Block(s.project, s.start, s.end, s.active_s, [s]))
+    return out
+
 
 def _fmt_minutes(secs: float) -> str:
     m = int(round(secs / 60))
