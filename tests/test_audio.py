@@ -83,7 +83,9 @@ class TestAudioCollector:
         be recorded in the event."""
 
         monkeypatch.setattr("snoopy.collectors.audio._is_device_running", lambda dev_id: True)
-        monkeypatch.setattr("snoopy.collectors.audio._find_audio_process", lambda is_input: "zoom.us")
+        monkeypatch.setattr(
+            "snoopy.collectors.audio._find_audio_process", lambda is_input: "zoom.us"
+        )
 
         c = AudioCollector(buf, db)
         c._input_device = 42

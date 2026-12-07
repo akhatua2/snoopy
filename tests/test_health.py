@@ -1,6 +1,5 @@
 """Tests for the collector health/staleness checks."""
 
-import sqlite3
 import time
 
 import pytest

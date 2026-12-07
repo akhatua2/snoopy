@@ -29,7 +29,9 @@ _CHROMIUM_BUNDLE_IDS = {
 
 PRIVATE_WINDOW_TITLE = "(private window)"
 # Title suffixes browsers add to private windows
-_PRIVATE_TITLE_RE = re.compile(r"\((Incognito|Private Browsing)\)|— Private Browsing$|Private Browsing$")
+_PRIVATE_TITLE_RE = re.compile(
+    r"\((Incognito|Private Browsing)\)|— Private Browsing$|Private Browsing$"
+)
 
 _CHROMIUM_TAB_SCRIPTS = {
     "com.google.Chrome": (

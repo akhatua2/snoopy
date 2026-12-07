@@ -66,10 +66,12 @@ class TestBuildSessions:
 class TestBrief:
     def test_page_snapshots_merged_and_ui_noise_dropped(self, conn):
         _window(conn, 1000, "Google Chrome", "Paper feedback - Google Docs", 300, active=300)
-        snap = lambda comment: json.dumps([
-            {"type": "text", "text": "Font size list. 16 selected. (irrelevant chrome)"},
-            {"type": "text", "text": comment},
-        ])
+        def snap(comment):
+            return json.dumps([
+                {"type": "text", "text": "Font size list. 16 selected. (irrelevant chrome)"},
+                {"type": "text", "text": comment},
+            ])
+
         for ts, comment in ((1010, "Reviewer one says the intro is too long overall"),
                             (1100, "Reviewer two asks which performance metric matters")):
             conn.execute(
