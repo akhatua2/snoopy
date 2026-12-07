@@ -33,6 +33,7 @@ PID_PATH = DATA_DIR / "snoopy.pid"
 # ── Collection intervals (seconds) ────────────────────────────────────
 WINDOW_INTERVAL = 2
 WINDOW_ACTIVE_IDLE_S = 60  # input within this window counts as active time
+WINDOW_SLEEP_GAP_S = 30   # a longer gap between polls means the Mac slept
 WINDOW_EXCLUDED_APPS = frozenset({"loginwindow", "ScreenSaverEngine"})
 BROWSER_INTERVAL = 30
 SHELL_INTERVAL = 10
@@ -60,7 +61,7 @@ MAIL_SEED_DAYS = 1          # on first run, seed with last N days
 NOTES_INTERVAL = 300        # 5 minutes
 NOTES_SEED_DAYS = 7         # on first run, seed with last N days
 REMINDERS_INTERVAL = 1800   # 30 minutes
-ZOOM_INTERVAL = 300         # 5 minutes
+ZOOM_INTERVAL = 15          # cheap window poll; participant scrape throttled to 5 min
 SLACK_INTERVAL = 2          # NSWorkspace check (cheap); AX scrape throttled to 10s
 SLACK_HELPER = Path(__file__).resolve().parent.parent / "helpers" / "slack_helper"
 WHATSAPP_INTERVAL = 2
@@ -80,6 +81,11 @@ PAGECONTENT_DEEP_DOMAINS = frozenset({
     "www.youtube.com",
 })
 DOCK_INTERVAL = 5
+
+# ── Linus continual training ─────────────────────────────────────────
+# Paused by default: the Modal workspace is disabled, so every 12h cycle failed
+# after rebuilding a ~760 MB dataset. Set SNOOPY_LINUS_AUTO_TRAIN=1 to re-enable.
+LINUS_AUTO_TRAIN = os.environ.get("SNOOPY_LINUS_AUTO_TRAIN", "0") == "1"
 
 # ── Journal (local LLM summaries) ─────────────────────────────────────
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
@@ -128,6 +134,10 @@ APP_EXCLUDED = frozenset({
     "XProtect",
     "EscrowSecurityAlert", "TimeMachine/TMHelperAgent",
     "Setup Assistant", "Keychain Circle Notification",
+    # Background helpers, not the user opening an app (40% of app_events
+    # were screencaptureui alone)
+    "screencaptureui", "FolderActionsDispatcher", "UniversalControl",
+    "TextInputSwitcher", "System Events", "Photos", "Books", "Podcasts",
 })
 
 # ── Filesystem noise ─────────────────────────────────────────────────
@@ -149,6 +159,10 @@ FS_EXCLUDED_PATTERNS = (
     ".crdownload", ".com.google.Chrome.", ".tmp", ".temp",
     # Log output
     "/logs/", ".traj.json",
+    # More build/cache output (was ~80% of file_events in the last 2 months)
+    "/.next/", "/build/", "/dist/", "/out/", ".noindex/", "/DerivedData/",
+    "/.cache/", "/wandb/", "/.mypy_cache/", "/.ruff_cache/", "/.turbo/",
+    "/.git/index", "/.git/logs/", "/.git/lfs/",
 )
 
 # ── Claude logs ────────────────────────────────────────────────────────

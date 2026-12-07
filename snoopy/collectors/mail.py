@@ -1,23 +1,21 @@
 """Apple Mail collector — tracks emails via Envelope Index.
 
 Reads from ~/Library/Mail/V*/MailData/Envelope Index (requires Full Disk Access).
-Copy-before-read to avoid locking issues with Mail.app.
+Opened read-only in place (WAL snapshot); no copy.
 
 First run: seeds with the last N days of emails (configurable via MAIL_SEED_DAYS).
-Subsequent runs: incremental via ROWID watermark.
+Subsequent runs: incremental via ROWID watermark, deduped on global_message_id.
 """
 
 import logging
-import os
-import shutil
 import sqlite3
-import tempfile
 import time
 from pathlib import Path
 from urllib.parse import unquote
 
 import snoopy.config as config
 from snoopy.buffer import Event
+from snoopy.collectors._sqlite_ro import connect_readonly
 from snoopy.collectors.base import BaseCollector
 
 log = logging.getLogger(__name__)
@@ -56,22 +54,6 @@ def _find_envelope_index() -> Path | None:
     return None
 
 
-def _copy_mail_db(src: Path) -> str | None:
-    """Copy Envelope Index + WAL/SHM to a temp file. Returns temp path or None."""
-    fd, tmp = tempfile.mkstemp(suffix=".db")
-    os.close(fd)
-    try:
-        shutil.copy2(str(src), tmp)
-        for suffix in ("-wal", "-shm"):
-            wal = str(src) + suffix
-            if os.path.exists(wal):
-                shutil.copy2(wal, tmp + suffix)
-        return tmp
-    except (OSError, shutil.Error):
-        Path(tmp).unlink(missing_ok=True)
-        return None
-
-
 def _mailbox_name_from_url(url: str | None) -> str:
     """Extract human-readable mailbox name from the mailbox url column.
 
@@ -106,17 +88,17 @@ class MailCollector(BaseCollector):
             log.debug("Envelope Index not found — Mail may not be set up")
             return
 
-        tmp = _copy_mail_db(idx_path)
-        if tmp is None:
+        try:
+            conn = connect_readonly(idx_path)
+            conn.execute("SELECT 1 FROM messages LIMIT 1")
+        except sqlite3.DatabaseError:
             if not self._permission_warned:
-                log.warning("Mail Envelope Index needs Full Disk Access — skipping until granted")
+                log.warning("Mail Envelope Index unreadable (needs Full Disk Access?) — skipping")
                 self._permission_warned = True
+            self._cycle_error = "source DB unreadable (Full Disk Access?)"
             return
 
         try:
-            conn = sqlite3.connect(tmp)
-
-            # Build mailbox ROWID -> name map
             mailbox_map = {}
             try:
                 for rowid, url in conn.execute("SELECT ROWID, url FROM mailboxes"):
@@ -124,87 +106,77 @@ class MailCollector(BaseCollector):
             except sqlite3.OperationalError:
                 pass
 
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(messages)")}
+            gid_col = "m.global_message_id" if "global_message_id" in cols else "NULL"
+            max_id = conn.execute("SELECT MAX(ROWID) FROM messages").fetchone()[0] or 0
+
             if self._last_id is None:
-                self._first_run(conn, mailbox_map)
+                cutoff = time.time() - (config.MAIL_SEED_DAYS * 86400)
+                where, params = "m.date_received >= ?", (cutoff,)
             else:
-                self._incremental(conn, mailbox_map)
+                where, params = "m.ROWID > ?", (self._last_id,)
+            cur = conn.execute(
+                f"SELECT {_QUERY_COLUMNS}, {gid_col} {_QUERY_JOINS} "
+                f"WHERE {where} ORDER BY m.ROWID",
+                params,
+            )
+            events, skipped = self._rows_to_events(cur, mailbox_map)
 
-            conn.close()
-        except sqlite3.OperationalError:
-            log.warning("Mail DB query failed (schema may differ on this macOS version)")
+            first_run = self._last_id is None
+            if events:
+                self.buffer.push_many(events)
+            if events or first_run or max_id > (self._last_id or 0):
+                self._last_id = max(max_id, self._last_id or 0)
+                self.set_watermark(str(self._last_id))
+            if first_run:
+                log.info("[%s] first run — seeded %d messages from last %d day(s)",
+                         self.name, len(events), config.MAIL_SEED_DAYS)
+            elif events or skipped:
+                log.info("[%s] collected %d new messages (%d re-indexed duplicates skipped)",
+                         self.name, len(events), skipped)
+        except sqlite3.DatabaseError as e:
+            # Watermark only advances after a full pass, so nothing is lost.
+            self.soft_error(f"Mail DB read failed, will retry: {e}")
         finally:
-            Path(tmp).unlink(missing_ok=True)
+            conn.close()
 
-    def _first_run(self, conn: sqlite3.Connection, mailbox_map: dict[int, str]) -> None:
-        """Seed with last MAIL_SEED_DAYS of emails, then set watermark to MAX(ROWID)."""
-        cutoff = time.time() - (config.MAIL_SEED_DAYS * 86400)
-
-        cur = conn.execute(
-            f"SELECT {_QUERY_COLUMNS} {_QUERY_JOINS} WHERE m.date_received >= ? ORDER BY m.ROWID",
-            (cutoff,),
+    def _already_stored(self, gid, ts, sender, subject) -> bool:
+        """Mail re-indexes mailboxes and moves assign new ROWIDs, so the same
+        email shows up again with a higher ROWID. Dedupe on Mail's stable
+        global_message_id, falling back to (timestamp, sender, subject) for
+        rows stored before that column existed."""
+        if gid is not None and self.db.exists(
+            "SELECT 1 FROM mail_events WHERE global_message_id = ?", (gid,)
+        ):
+            return True
+        return self.db.exists(
+            "SELECT 1 FROM mail_events WHERE timestamp = ? AND sender = ? AND subject = ?",
+            (ts, sender, subject),
         )
 
-        events = self._rows_to_events(cur, mailbox_map)
-
-        # Always set watermark to MAX(ROWID) — even if no recent messages
-        row = conn.execute("SELECT MAX(ROWID) FROM messages").fetchone()
-        max_id = row[0] or 0
-
-        if events:
-            self.buffer.push_many(events)
-
-        self._last_id = max_id
-        self.set_watermark(str(max_id))
-        log.info(
-            "[%s] first run — seeded %d messages from last %d day(s)",
-            self.name, len(events), config.MAIL_SEED_DAYS,
-        )
-
-    def _incremental(self, conn: sqlite3.Connection, mailbox_map: dict[int, str]) -> None:
-        """Fetch messages with ROWID > watermark."""
-        cur = conn.execute(
-            f"SELECT {_QUERY_COLUMNS} {_QUERY_JOINS} WHERE m.ROWID > ? ORDER BY m.ROWID",
-            (self._last_id,),
-        )
-
-        events = []
-        assert self._last_id is not None
-        max_id = self._last_id
-        for rowid, date_received, read, deleted, flagged, mailbox_id, subject, sender in cur:
+    def _rows_to_events(
+        self, cur: sqlite3.Cursor, mailbox_map: dict[int, str],
+    ) -> tuple[list[Event], int]:
+        events: list[Event] = []
+        seen: set = set()
+        skipped = 0
+        for (rowid, date_received, read, deleted, flagged, mailbox_id,
+             subject, sender, gid) in cur:
             ts = date_received if date_received else time.time()
+            sender, subject = sender or "", subject or ""
+            key = gid if gid is not None else (ts, sender, subject)
+            if key in seen or self._already_stored(gid, ts, sender, subject):
+                skipped += 1
+                continue
+            seen.add(key)
             mailbox_name = mailbox_map.get(mailbox_id, "")
-            is_from_me = _is_sent(mailbox_name)
-            content_preview = (subject or "")[:_CONTENT_PREVIEW_LEN]
-
             events.append(Event(
                 table="mail_events",
                 columns=["timestamp", "message_id", "mailbox", "sender", "subject",
-                         "content_preview", "is_from_me", "read", "deleted", "flagged"],
-                values=(ts, rowid, mailbox_name, sender or "", subject or "",
-                        content_preview, is_from_me, read or 0, deleted or 0, flagged or 0),
+                         "content_preview", "is_from_me", "read", "deleted", "flagged",
+                         "global_message_id"],
+                values=(ts, rowid, mailbox_name, sender, subject,
+                        subject[:_CONTENT_PREVIEW_LEN], _is_sent(mailbox_name),
+                        read or 0, deleted or 0, flagged or 0, gid),
             ))
-            max_id = max(max_id, rowid)
-
-        if events:
-            self.buffer.push_many(events)
-            self._last_id = max_id
-            self.set_watermark(str(max_id))
-            log.info("[%s] collected %d new messages", self.name, len(events))
-
-    def _rows_to_events(self, cur: sqlite3.Cursor, mailbox_map: dict[int, str]) -> list[Event]:
-        """Convert query rows to Event objects."""
-        events = []
-        for rowid, date_received, read, deleted, flagged, mailbox_id, subject, sender in cur:
-            ts = date_received if date_received else time.time()
-            mailbox_name = mailbox_map.get(mailbox_id, "")
-            is_from_me = _is_sent(mailbox_name)
-            content_preview = (subject or "")[:_CONTENT_PREVIEW_LEN]
-
-            events.append(Event(
-                table="mail_events",
-                columns=["timestamp", "message_id", "mailbox", "sender", "subject",
-                         "content_preview", "is_from_me", "read", "deleted", "flagged"],
-                values=(ts, rowid, mailbox_name, sender or "", subject or "",
-                        content_preview, is_from_me, read or 0, deleted or 0, flagged or 0),
-            ))
-        return events
+        return events, skipped

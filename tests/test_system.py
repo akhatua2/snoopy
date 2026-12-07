@@ -56,6 +56,8 @@ class TestSystemCollector:
     def test_sleep_wake_detection_via_time_gap(self, buf, db, monkeypatch):
         """If a large time gap is detected between polls, log sleep + wake."""
         monkeypatch.setattr("snoopy.collectors.system._is_screen_locked", lambda: False)
+        monkeypatch.setattr("snoopy.collectors.system.display_asleep", lambda: False)
+        monkeypatch.setattr("snoopy.collectors.system._input_idle_s", lambda: 1.0)
 
         c = SystemCollector(buf, db)
         c.setup()

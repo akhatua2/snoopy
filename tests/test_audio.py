@@ -55,9 +55,14 @@ class TestAudioCollector:
         )
         monkeypatch.setattr(
             "snoopy.collectors.audio._find_audio_process",
-            lambda: "zoom.us",
+            lambda is_input: "zoom.us",
         )
 
+        # collect() re-reads default devices each poll: mic only, fake id 42
+        monkeypatch.setattr(
+            "snoopy.collectors.audio._get_default_device",
+            lambda is_input: 42 if is_input else None,
+        )
         c = AudioCollector(buf, db)
         c._input_device = 42  # fake device ID
         c._output_device = None  # only test mic
@@ -78,7 +83,7 @@ class TestAudioCollector:
         be recorded in the event."""
 
         monkeypatch.setattr("snoopy.collectors.audio._is_device_running", lambda dev_id: True)
-        monkeypatch.setattr("snoopy.collectors.audio._find_audio_process", lambda: "zoom.us")
+        monkeypatch.setattr("snoopy.collectors.audio._find_audio_process", lambda is_input: "zoom.us")
 
         c = AudioCollector(buf, db)
         c._input_device = 42

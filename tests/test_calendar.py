@@ -224,7 +224,7 @@ class TestCalendarCollector:
             "FROM calendar_events"
         ).fetchone()
         assert row[0] == "CS224N Staff Mtg"
-        assert row[1] == "Sarah Chen, Diyi Yang"
+        assert row[1] == "Diyi Yang, Sarah Chen"  # sorted: EventKit order is unstable
         assert row[2] == 1
         assert row[3] == "active"
 
@@ -264,3 +264,40 @@ class TestCalendarCollector:
         assert row[0] is not None
         assert row[1] is not None
         assert row[0] == row[1]  # same on first insert
+
+
+class TestCalendarChurn:
+    def test_attendee_reorder_is_not_a_change(self, buf, db, monkeypatch):
+        evs = _make_sample_events()
+        state = {"evs": evs}
+        c = _make_collector(buf, db, monkeypatch, lambda helper: list(state["evs"]))
+        c.collect()
+        reordered = [dict(e) for e in evs]
+        reordered[0]["attendees"] = list(reversed(reordered[0]["attendees"]))
+        state["evs"] = reordered
+        c.collect()
+        conn = db._ensure_conn()
+        n = conn.execute(
+            "SELECT COUNT(*) FROM calendar_changes WHERE change_type='modified'"
+        ).fetchone()[0]
+        assert n == 0
+
+    def test_removed_then_returned_event_is_reactivated_once(self, buf, db, monkeypatch):
+        evs = _make_sample_events()
+        state = {"evs": evs}
+        c = _make_collector(buf, db, monkeypatch, lambda helper: list(state["evs"]))
+        c.collect()
+        state["evs"] = evs[1:]
+        c.collect()  # first event removed
+        state["evs"] = evs
+        c.collect()  # comes back
+        c.collect()  # stays — must not log "added" again
+        conn = db._ensure_conn()
+        adds = conn.execute(
+            "SELECT COUNT(*) FROM calendar_changes WHERE change_type='added' AND event_uid='ABC-123'"
+        ).fetchone()[0]
+        status = conn.execute(
+            "SELECT status FROM calendar_events WHERE event_uid='ABC-123'"
+        ).fetchone()[0]
+        assert adds == 2
+        assert status == "active"

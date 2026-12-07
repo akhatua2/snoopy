@@ -27,10 +27,11 @@ from snoopy.collectors.base import BaseCollector
 log = logging.getLogger(__name__)
 
 _ZOOM_BUNDLE = "us.zoom.xos"
+_SCRAPE_INTERVAL_S = 300
 
 _PARTICIPANT_SCRIPT = '''
 tell application "System Events"
-    tell process "zoom.us"
+    tell (first process whose bundle identifier is "us.zoom.xos")
         set winCount to count of windows
         set results to {}
         repeat with i from 1 to winCount
@@ -59,6 +60,14 @@ def _zoom_is_frontmost() -> bool:
     return active.get("NSApplicationBundleIdentifier", "") == _ZOOM_BUNDLE
 
 
+def _zoom_pids() -> set[int]:
+    return {
+        app.processIdentifier()
+        for app in NSWorkspace.sharedWorkspace().runningApplications()
+        if app.bundleIdentifier() == _ZOOM_BUNDLE
+    }
+
+
 def _get_zoom_windows() -> dict:
     """Get Zoom meeting state from Quartz window list (works in background)."""
     windows = Quartz.CGWindowListCopyWindowInfo(
@@ -76,8 +85,13 @@ def _get_zoom_windows() -> dict:
         "breakout_rooms": "",
     }
 
+    # Match by bundle id via PID: Zoom renamed its process from "zoom.us" to
+    # "Zoom" on Nov 9, 2026, and the name match silently stopped working.
+    zoom_pids = _zoom_pids()
+
     for w in windows:
-        if w.get("kCGWindowOwnerName", "") != "zoom.us":
+        if w.get("kCGWindowOwnerPID") not in zoom_pids and \
+                w.get("kCGWindowOwnerName", "") not in ("zoom.us", "Zoom"):
             continue
         title = w.get("kCGWindowName", "") or ""
         bounds = w.get("kCGWindowBounds", {})
@@ -151,12 +165,23 @@ class ZoomCollector(BaseCollector):
     interval = config.ZOOM_INTERVAL
 
     def setup(self) -> None:
+        self._last_collect = 0.0
+        self._last_scrape = 0.0
         self._in_meeting = False
         self._last_participants_key: str | None = None
         self._meeting_start: float = 0.0
         self._meeting_topic: str = ""
 
     def collect(self) -> None:
+        now = time.time()
+        # A gap much longer than the interval means the Mac slept: close the
+        # meeting at the last time we saw it (durations used to include sleep,
+        # e.g. one 27-hour "meeting").
+        if self._in_meeting and self._last_collect and \
+                now - self._last_collect > max(4 * self.interval, 300):
+            self._end_meeting(at=self._last_collect)
+        self._last_collect = now
+
         state = _get_zoom_windows()
         if not state:
             if self._in_meeting:
@@ -179,6 +204,7 @@ class ZoomCollector(BaseCollector):
             self._meeting_start = now
             self._meeting_topic = topic
             self._last_participants_key = None
+            self._last_scrape = 0.0
             self.buffer.push(Event(
                 table="zoom_events",
                 columns=[
@@ -192,6 +218,10 @@ class ZoomCollector(BaseCollector):
                 ),
             ))
 
+        # The AppleScript scrape is the expensive part; window polling is cheap.
+        if now - self._last_scrape < _SCRAPE_INTERVAL_S:
+            return
+        self._last_scrape = now
         participants = _scrape_participants()
         if not participants:
             return
@@ -216,8 +246,8 @@ class ZoomCollector(BaseCollector):
             ),
         ))
 
-    def _end_meeting(self) -> None:
-        now = time.time()
+    def _end_meeting(self, at: float | None = None) -> None:
+        now = time.time() if at is None else at
         duration = now - self._meeting_start if self._meeting_start else 0.0
         self.buffer.push(Event(
             table="zoom_events",

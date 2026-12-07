@@ -8,6 +8,7 @@ the latter returns stale data from daemon background threads.
 """
 
 import logging
+import plistlib
 import re
 import subprocess
 import time
@@ -23,6 +24,9 @@ log = logging.getLogger(__name__)
 _APP_RE = re.compile(r"/Applications/(.+?)\.app/")
 _SYSTEM_APP_RE = re.compile(r"/System/Applications/(.+?)\.app/")
 _CORE_SERVICES_RE = re.compile(r"/CoreServices/(.+?)\.app/")
+_BACKGROUND_MARKERS = ("/Contents/PlugIns/", "/XPCServices/", ".appex/", "/Library/LoginItems/")
+_APP_PATHS: dict[str, str] = {}   # app name -> path to the .app bundle
+_BUNDLE_IDS: dict[str, str] = {}
 
 
 def _get_running_apps() -> set[str] | None:
@@ -46,12 +50,33 @@ def _get_running_apps() -> set[str] | None:
     apps = set()
     for line in result.stdout.splitlines():
         line = line.strip()
+        # App extensions / XPC services / widgets run without the user opening
+        # the host app (e.g. Books and Podcasts widgets "launched" for ~75s).
+        if any(marker in line for marker in _BACKGROUND_MARKERS):
+            continue
         for pattern in (_APP_RE, _SYSTEM_APP_RE, _CORE_SERVICES_RE):
             m = pattern.search(line)
             if m:
                 apps.add(m.group(1))
+                _APP_PATHS.setdefault(m.group(1), line[: m.end() - 1])
                 break
     return apps
+
+
+def _bundle_id(app_name: str) -> str:
+    """CFBundleIdentifier from the app's Info.plist (was hardcoded "")."""
+    if app_name in _BUNDLE_IDS:
+        return _BUNDLE_IDS[app_name]
+    bundle_id = ""
+    app_path = _APP_PATHS.get(app_name)
+    if app_path:
+        try:
+            with open(f"{app_path}/Contents/Info.plist", "rb") as f:
+                bundle_id = str(plistlib.load(f).get("CFBundleIdentifier", ""))
+        except (OSError, plistlib.InvalidFileException, ValueError):
+            pass
+    _BUNDLE_IDS[app_name] = bundle_id
+    return bundle_id
 
 
 class AppLifecycleCollector(BaseCollector):
@@ -87,6 +112,6 @@ class AppLifecycleCollector(BaseCollector):
         self.buffer.push(Event(
             table="app_events",
             columns=["timestamp", "event_type", "app_name", "bundle_id"],
-            values=(time.time(), event_type, app_name, ""),
+            values=(time.time(), event_type, app_name, _bundle_id(app_name)),
         ))
         log.info("[%s] %s %s", self.name, event_type, app_name)

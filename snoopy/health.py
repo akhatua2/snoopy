@@ -37,29 +37,57 @@ class Check:
     name: str
     table: str
     # Real files that, when they change, mean there was new data to collect.
-    # None means "no discrete source" — fall back to the daemon-alive check.
+    # None means "no discrete source" — fall back to evidence_sql or the
+    # daemon-alive check.
     sources: tuple[Path, ...] | None
     max_gap_hours: float
     note: str = ""
+    # SQL returning the collector's last activity, when MAX(timestamp) of its
+    # table is the wrong signal (e.g. calendar only stamps new events).
+    ts_sql: str | None = None
+    # SQL returning the newest evidence (from other tables) that there was
+    # something to collect, e.g. Slack being the frontmost app. Stale only if
+    # that evidence is well past the collector's last row.
+    evidence_sql: str | None = None
+
+
+def _app_focus_sql(*apps: str) -> str:
+    names = ", ".join(f"'{a}'" for a in apps)
+    return f"SELECT MAX(timestamp) FROM window_events WHERE app_name IN ({names})"
 
 
 CHECKS: tuple[Check, ...] = (
-    Check("browser (chrome)", "browser_events", (config.CHROME_HISTORY,), 24),
-    Check("browser (arc)", "browser_events", (config.ARC_HISTORY,), 24),
-    Check("browser (safari)", "browser_events", (config.SAFARI_HISTORY,), 24),
+    Check("browser (chrome)", "browser_events", (config.CHROME_HISTORY,), 24,
+          ts_sql="SELECT MAX(timestamp) FROM browser_events WHERE browser = 'chrome'"),
+    Check("browser (safari)", "browser_events", (config.SAFARI_HISTORY,), 24,
+          ts_sql="SELECT MAX(timestamp) FROM browser_events WHERE browser = 'safari'"),
     Check("messages", "message_events", (_MESSAGES_DB,), 24),
     Check("mail", "mail_events", None, 48, "requires Full Disk Access + network"),
     Check("claude", "claude_events", (config.CLAUDE_PROJECTS_DIR,), 24,
           "hook or poller — see hook_claude_* watermarks if this fires"),
     Check("notifications", "notification_events", None, 72,
           "no fixed source path; macOS relocates this DB across versions"),
+    # zsh rewrites the file (bumping mtime) without new commands, so use the
+    # newest command timestamp in the file instead of its mtime.
     Check("shell", "shell_events", (config.ZSH_HISTORY,), 24),
-    Check("window", "window_events", None, 6),
-    Check("slack", "slack_events", None, 48),
-    Check("whatsapp", "whatsapp_events", None, 48),
-    Check("page_content", "page_content_events", None, 24),
+    # Rows are written when the focused window changes and stamped with when
+    # it gained focus, so judge by when the newest row ended.
+    Check("window", "window_events", None, 12,
+          ts_sql="SELECT timestamp + COALESCE(duration_s, 0) FROM window_events "
+                 "ORDER BY timestamp DESC LIMIT 1"),
+    Check("slack", "slack_events", None, 6, "only checked when Slack was frontmost",
+          evidence_sql=_app_focus_sql("Slack")),
+    Check("whatsapp", "whatsapp_events", None, 6, "only checked when WhatsApp was frontmost",
+          evidence_sql=_app_focus_sql("WhatsApp", "\u200eWhatsApp")),
+    Check("zoom", "zoom_events", None, 1, "only checked when a Zoom meeting window existed",
+          evidence_sql="SELECT MAX(timestamp) FROM window_events "
+                       "WHERE app_name IN ('zoom.us', 'Zoom') "
+                       "AND window_title LIKE 'Zoom%Meeting%'"),
+    Check("page_content", "page_content_events", None, 24,
+          evidence_sql=_app_focus_sql("Google Chrome")),
     Check("network", "network_events", None, 6),
-    Check("calendar", "calendar_events", None, 48),
+    Check("calendar", "calendar_events", None, 48,
+          ts_sql="SELECT MAX(last_seen) FROM calendar_events"),
 )
 
 
@@ -98,12 +126,32 @@ def _newest_mtime(paths: tuple[Path, ...]) -> float | None:
     return best
 
 
-def _last_row_ts(conn: sqlite3.Connection, table: str) -> float | None:
+def _scalar(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> float | None:
     try:
-        row = conn.execute(f"SELECT MAX(timestamp) FROM {table}").fetchone()
+        row = conn.execute(sql, params).fetchone()
     except sqlite3.OperationalError:
         return None
     return row[0] if row else None
+
+
+def _last_row_ts(conn: sqlite3.Connection, table: str, now: float) -> float | None:
+    # Ignore future-dated rows (calendar pre-scheduled notification alerts
+    # showed up as "last row -575h ago" and masked real staleness).
+    return _scalar(conn, f"SELECT MAX(timestamp) FROM {table} WHERE timestamp <= ?",
+                   (now + 300,))
+
+
+def _newest_history_ts(path: Path) -> float | None:
+    """Newest `: <epoch>:` entry in the last 64 KB of an extended zsh history."""
+    import re
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, path.stat().st_size - 65536))
+            tail = f.read().decode("utf-8", "replace")
+    except OSError:
+        return None
+    stamps = [int(m) for m in re.findall(r"^: (\d+):\d+;", tail, re.M)]
+    return float(max(stamps)) if stamps else None
 
 
 def _daemon_alive_since(conn: sqlite3.Connection, since: float) -> bool:
@@ -118,11 +166,26 @@ def run_checks(conn: sqlite3.Connection, now: float | None = None) -> list[Resul
     now = time.time() if now is None else now
     results = []
     for c in CHECKS:
-        last_row = _last_row_ts(conn, c.table)
+        if c.ts_sql:
+            last_row = _scalar(conn, c.ts_sql)
+        else:
+            last_row = _last_row_ts(conn, c.table, now)
         gap = c.max_gap_hours * 3600
 
+        if c.evidence_sql:
+            evidence = _scalar(conn, c.evidence_sql)
+            if evidence is None or (last_row is not None and evidence - last_row <= gap):
+                results.append(Result(c.name, "ok", last_row, evidence, c.note))
+            else:
+                status = "no_data" if last_row is None else "stale"
+                results.append(Result(c.name, status, last_row, evidence, c.note))
+            continue
+
         if c.sources is not None:
-            newest_source = _newest_mtime(c.sources)
+            if c.sources == (config.ZSH_HISTORY,) and c.sources[0].exists():
+                newest_source = _newest_history_ts(c.sources[0])
+            else:
+                newest_source = _newest_mtime(c.sources)
             if newest_source is None:
                 # Source doesn't exist on this machine (e.g. Arc not installed).
                 results.append(Result(c.name, "unknown", last_row, None, c.note))
@@ -143,3 +206,148 @@ def run_checks(conn: sqlite3.Connection, now: float | None = None) -> list[Resul
         else:
             results.append(Result(c.name, "unknown", last_row, None, c.note))
     return results
+
+
+# ── Collector run status ─────────────────────────────────────────────────
+# Written by BaseCollector._record_run as collector_state rows "run:<name>".
+
+@dataclass
+class RunStatus:
+    name: str
+    status: str  # "ok" | "erroring" | "not_running"
+    last_ok: float | None
+    error: str = ""
+    errors_since_ok: int = 0
+
+
+def run_statuses(conn: sqlite3.Connection, now: float | None = None) -> list[RunStatus]:
+    import json
+
+    now = time.time() if now is None else now
+    try:
+        rows = conn.execute(
+            "SELECT collector_name, last_watermark FROM collector_state "
+            "WHERE collector_name LIKE 'run:%' ORDER BY collector_name"
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return []
+    alive = _daemon_alive_since(conn, now - 600)
+    out = []
+    for key, raw in rows:
+        name = key[len("run:"):]
+        try:
+            st = json.loads(raw)
+        except (TypeError, ValueError):
+            continue
+        last_ok, last_err = st.get("last_ok"), st.get("last_error")
+        interval = float(st.get("interval") or 60)
+        # Status is persisted at most every 5 min, plus the loop interval.
+        allowed = max(3 * interval, 1800)
+        if last_err and (last_ok is None or last_err > last_ok):
+            status = "erroring"
+        elif alive and (last_ok is None or now - last_ok > allowed):
+            status = "not_running"
+        else:
+            status = "ok"
+        out.append(RunStatus(name, status, last_ok, st.get("error", ""),
+                             int(st.get("errors_since_ok") or 0)))
+    return out
+
+
+# ── Helper binaries ──────────────────────────────────────────────────────
+
+def missing_helpers() -> list[str]:
+    """Collectors that shell out to helpers silently produce nothing when the
+    helper is missing or not executable."""
+    import os
+    import shutil
+
+    helpers = {
+        "chrome_helper (pagecontent)": config.CHROME_HELPER,
+        "slack_helper": config.SLACK_HELPER,
+        "whatsapp_helper": config.WHATSAPP_HELPER,
+        "dock_helper": config.DOCK_HELPER,
+        "CalendarHelper.app": config.CALENDAR_HELPER,
+    }
+    missing = [name for name, path in helpers.items()
+               if not (path.exists() and (path.is_dir() or os.access(path, os.X_OK)))]
+    if shutil.which("CoreLocationCLI") is None:
+        missing.append("CoreLocationCLI (location)")
+    return missing
+
+
+# ── Data quality ─────────────────────────────────────────────────────────
+# Each of these was a real bug that went unnoticed for weeks or months.
+
+# Rows that are byte-identical on these columns are duplicates.
+_DUP_KEYS = {
+    "shell_events": "timestamp, command",
+    "mail_events": "timestamp, sender, subject",
+    "message_events": "timestamp, contact, content_preview",
+    "browser_events": "timestamp, url",
+    "notification_events": "timestamp, app_name, content_preview",
+    "claude_events": "timestamp, session_id, message_type, content_preview",
+}
+
+# Columns that should normally be filled in (optional row filter).
+_FILLED_COLUMNS = (
+    ("audio_events", "process_name", "is_active = 1"),
+    ("wifi_events", "ssid", None),
+    ("app_events", "bundle_id", None),
+    ("window_events", "window_title", None),
+    ("network_events", "remote_address", None),
+    ("mail_events", "sender", None),
+    ("message_events", "contact", None),
+)
+
+
+@dataclass
+class QualityIssue:
+    table: str
+    problem: str
+
+
+def data_quality(conn: sqlite3.Connection, now: float | None = None,
+                 days: float = 1.0) -> list[QualityIssue]:
+    now = time.time() if now is None else now
+    since = now - days * 86400
+    issues: list[QualityIssue] = []
+
+    def scalar(sql: str, params: tuple = ()):
+        try:
+            return conn.execute(sql, params).fetchone()[0]
+        except sqlite3.OperationalError:
+            return None
+
+    for table, key in _DUP_KEYS.items():
+        total = scalar(f"SELECT COUNT(*) FROM {table} WHERE timestamp > ?", (since,))
+        if not total or total < 20:
+            continue
+        distinct = scalar(
+            f"SELECT COUNT(*) FROM (SELECT 1 FROM {table} WHERE timestamp > ? GROUP BY {key})",
+            (since,),
+        )
+        if distinct is not None and (total - distinct) / total > 0.05:
+            issues.append(QualityIssue(
+                table, f"{total - distinct} of {total} rows in the last {days:g}d are duplicates"))
+
+    week = now - 7 * 86400
+    for table, col, cond in _FILLED_COLUMNS:
+        where = f"timestamp > ?{' AND ' + cond if cond else ''}"
+        total = scalar(f"SELECT COUNT(*) FROM {table} WHERE {where}", (week,))
+        if not total or total < 20:
+            continue
+        empty = scalar(
+            f"SELECT COUNT(*) FROM {table} WHERE {where} AND COALESCE({col}, '') = ''",
+            (week,),
+        )
+        if empty is not None and empty / total >= 0.95:
+            issues.append(QualityIssue(
+                table, f"{col} is empty in {empty} of {total} rows (last 7d)"))
+
+    for table in sorted(set(_DUP_KEYS) | {t for t, _, _ in _FILLED_COLUMNS}
+                        | {"calendar_events", "zoom_events", "page_content_events"}):
+        future = scalar(f"SELECT COUNT(*) FROM {table} WHERE timestamp > ?", (now + 3600,))
+        if future:
+            issues.append(QualityIssue(table, f"{future} rows dated in the future"))
+    return issues

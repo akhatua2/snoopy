@@ -38,6 +38,71 @@ def parse_transcript(transcript_path: Path, since_offset: int = 0) -> tuple[list
     return events, final_offset
 
 
+_EVENT_COLUMNS = [
+    "timestamp", "session_id", "message_type",
+    "content_preview", "project_path", "agent_id", "cwd",
+]
+
+
+def _prompt_line(text: str) -> str:
+    """First line of a real user prompt, or "" for command/system wrappers."""
+    text = (text or "").strip()
+    if not text or text.startswith(("<", "[Request interrupted", "Caveat:")):
+        return ""
+    return text.splitlines()[0][:200]
+
+
+def to_db(parsed: list[dict]) -> tuple[list[Event], list[tuple]]:
+    """Split parsed transcript events into claude_events rows and
+    claude_sessions upserts (title / cwd / first prompt per session)."""
+    events: list[Event] = []
+    # session_id -> [sid, project, cwd, title, first_prompt, first_ts, last_ts]
+    sessions: dict[str, list] = {}
+    for ev in parsed:
+        sid = ev["session_id"]
+        row = sessions.setdefault(sid, [sid, ev["project_path"], "", "", "", 0.0, 0.0])
+        if ev.get("cwd") and not row[2]:
+            row[2] = ev["cwd"]
+        if ev["message_type"] == "session_title":
+            row[3] = ev["content_preview"]
+            continue
+        if ev["message_type"] == "user" and not row[4] and not ev.get("agent_id"):
+            row[4] = _prompt_line(ev["content_preview"])
+        if ev["timestamp"]:
+            row[5] = min(row[5] or ev["timestamp"], ev["timestamp"])
+            row[6] = max(row[6], ev["timestamp"])
+        events.append(Event(
+            table="claude_events", columns=_EVENT_COLUMNS,
+            values=(
+                ev["timestamp"], sid, ev["message_type"], ev["content_preview"],
+                ev["project_path"], ev.get("agent_id") or None, ev.get("cwd") or None,
+            ),
+        ))
+    return events, [tuple(r) for r in sessions.values()]
+
+
+def session_label(project_path: str | None, cwd: str | None = None,
+                  title: str | None = None, first_prompt: str | None = None) -> str:
+    """A human name for a Claude Code session.
+
+    Prefers the session's title, then the working directory (unless it is
+    just a home folder), then the local project folder (unless it is an
+    opaque ssh-<uuid> or scratch folder), then the first prompt.
+    """
+    if title:
+        return title
+    if cwd:
+        parts = [p for p in cwd.rstrip("/").split("/") if p]
+        if len(parts) > 2 or (parts and parts[0] not in ("home", "Users", "root")):
+            return parts[-1]
+    name = (project_path or "").rstrip("/").rsplit("/", 1)[-1]
+    if name and not name.startswith("ssh-") and "-scratch-" not in name:
+        return name.rsplit("-Desktop-", 1)[-1].lstrip("-")
+    if first_prompt:
+        return first_prompt[:60]
+    return name or "Claude Code"
+
+
 class ClaudeCollector(BaseCollector):
     """Polling-based fallback collector. The hook handles real-time capture.
 
@@ -59,6 +124,23 @@ class ClaudeCollector(BaseCollector):
             # Existing install whose hook stopped firing: backfill the gap.
             self._file_state = self._seed_from_hook_watermarks()
         self._initialized = bool(self._file_state)
+        if not self.db.scalar("SELECT 1 FROM claude_sessions LIMIT 1"):
+            self._backfill_sessions()
+
+    def _backfill_sessions(self) -> None:
+        """Name every session already on disk (one-off, a few seconds)."""
+        projects_dir = config.CLAUDE_PROJECTS_DIR
+        if not projects_dir.exists():
+            return
+        rows: list[tuple] = []
+        for jsonl_path in projects_dir.rglob("*.jsonl"):
+            try:
+                parsed, _ = parse_transcript(jsonl_path, since_offset=0)
+            except OSError:
+                continue
+            rows.extend(to_db(parsed)[1])
+        self.db.upsert_claude_sessions(rows)
+        log.info("[%s] named %d sessions from existing transcripts", self.name, len(rows))
 
     def _seed_from_hook_watermarks(self) -> dict[str, tuple[float, int]]:
         """Resume where the (possibly uninstalled) hook left off.
@@ -97,7 +179,8 @@ class ClaudeCollector(BaseCollector):
             )
             return
 
-        all_events = []
+        all_events: list[Event] = []
+        session_rows: list[tuple] = []
         for jsonl_path in projects_dir.rglob("*.jsonl"):
             str_path = str(jsonl_path)
             current_mtime = jsonl_path.stat().st_mtime
@@ -106,24 +189,48 @@ class ClaudeCollector(BaseCollector):
             if current_mtime <= prev_mtime:
                 continue
 
+            is_new_file = str_path not in self._file_state
             parsed, new_offset = parse_transcript(jsonl_path, since_offset=prev_offset)
             self._file_state[str_path] = (current_mtime, new_offset)
+            if is_new_file and parsed:
+                parsed = self._drop_already_stored(parsed)
 
-            for ev in parsed:
-                cols = [
-                    "timestamp", "session_id", "message_type",
-                    "content_preview", "project_path",
-                ]
-                vals = (
-                    ev["timestamp"], ev["session_id"],
-                    ev["message_type"], ev["content_preview"],
-                    ev["project_path"],
-                )
-                all_events.append(Event(
-                    table="claude_events", columns=cols, values=vals,
-                ))
+            events, rows = to_db(parsed)
+            all_events.extend(events)
+            session_rows.extend(rows)
 
+        self.db.upsert_claude_sessions(session_rows)
+
+        # Forget transcripts that no longer exist (the watermark had grown to
+        # ~155 KB of dead paths, rewritten every cycle).
+        stale = [p for p in self._file_state if not Path(p).exists()]
+        for p in stale:
+            del self._file_state[p]
+
+        if all_events or stale:
+            self.set_watermark(json.dumps(self._file_state))
         if all_events:
             self.buffer.push_many(all_events)
-            self.set_watermark(json.dumps(self._file_state))
             log.info("[%s] collected %d events", self.name, len(all_events))
+
+    def _drop_already_stored(self, parsed: list[dict]) -> list[dict]:
+        """Claude Code copies a session's transcript when the session moves to
+        another folder, so a "new" file can repeat events already stored from
+        the old path. Keep only events newer than what we have for that
+        (session, agent)."""
+        latest: dict[tuple[str, str], float] = {}
+        out = []
+        for ev in parsed:
+            key = (ev["session_id"], ev.get("agent_id") or "")
+            if key not in latest:
+                latest[key] = self.db.scalar(
+                    "SELECT MAX(timestamp) FROM claude_events "
+                    "WHERE session_id = ? AND COALESCE(agent_id, '') = ?",
+                    key,
+                ) or 0.0
+            if ev["message_type"] == "session_title" or ev["timestamp"] > latest[key]:
+                out.append(ev)
+        if len(out) < len(parsed):
+            log.info("[%s] skipped %d events already stored from a moved transcript",
+                     self.name, len(parsed) - len(out))
+        return out

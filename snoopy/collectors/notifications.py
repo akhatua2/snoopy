@@ -5,17 +5,16 @@ This requires Full Disk Access. On macOS Sequoia+ the DB format may
 have changed, so we handle errors gracefully.
 """
 
+import json
 import logging
-import os
 import plistlib
-import shutil
 import sqlite3
-import tempfile
 import time
 from pathlib import Path
 
 import snoopy.config as config
 from snoopy.buffer import Event
+from snoopy.collectors._sqlite_ro import connect_readonly
 from snoopy.collectors.base import BaseCollector
 
 log = logging.getLogger(__name__)
@@ -37,13 +36,55 @@ def _find_notification_db() -> Path | None:
     return None
 
 
+_SEEN_KEEP = 2000
+
+
+def _content(data: bytes | None) -> str:
+    if not data:
+        return ""
+    try:
+        plist = plistlib.loads(data)
+    except Exception:
+        return ""
+    req = plist.get("req", {}) if isinstance(plist, dict) else {}
+    if not isinstance(req, dict):
+        return ""
+    title, body = str(req.get("titl") or ""), str(req.get("body") or "")
+    return f"{title}: {body}" if title and body else (title or body)
+
+
+def _event_ts(delivered, requested, now: float) -> float:
+    """Calendar pre-schedules alerts, so delivered_date can be a future fire
+    date (rows dated Dec 17/24/31 broke health and gap recovery)."""
+    for t in (delivered, requested):
+        if t:
+            ts = t + _MAC_EPOCH_OFFSET
+            if ts <= now + 300:
+                return ts
+    return now
+
+
 class NotificationCollector(BaseCollector):
+    """Tracks notifications by record uuid.
+
+    usernoted keeps only ~20 rows and reuses rec_ids (no AUTOINCREMENT): when
+    the newest notification is dismissed the max id drops. A rec_id watermark
+    produced ~1300 false "DB was reset" warnings and silently skipped new rows
+    that reused an id. Remembering recently seen uuids avoids both.
+    """
+
     name = "notifications"
     interval = config.NOTIFICATION_INTERVAL
 
     def setup(self) -> None:
         saved = self.get_watermark()
-        self._last_id = int(saved) if saved else None
+        self._seen: list[str] | None = None
+        self._legacy_last_id: int | None = None
+        if saved:
+            try:
+                self._seen = list(json.loads(saved)["uuids"])
+            except (ValueError, KeyError, TypeError):
+                self._legacy_last_id = int(saved)
         self._permission_warned = False
 
     def collect(self) -> None:
@@ -51,113 +92,73 @@ class NotificationCollector(BaseCollector):
         if db_path is None:
             log.debug("notification DB not found")
             return
-
         try:
-            fd, tmp = tempfile.mkstemp(suffix=".db")
-            os.close(fd)
-            shutil.copy2(str(db_path), tmp)
-            # usernoted runs in WAL mode and keeps most rows in -wal; without
-            # it the copy can be empty or missing tables.
-            for suffix in ("-wal", "-shm"):
-                sidecar = str(db_path) + suffix
-                if os.path.exists(sidecar):
-                    shutil.copy2(sidecar, tmp + suffix)
-        except PermissionError:
+            conn = connect_readonly(db_path)
+            conn.execute("SELECT 1 FROM record LIMIT 1")
+        except sqlite3.DatabaseError:
             if not self._permission_warned:
-                log.warning("notification DB needs Full Disk Access — skipping until granted")
+                log.warning("notification DB unreadable (needs Full Disk Access?) — skipping")
                 self._permission_warned = True
-            return
-        except (OSError, shutil.Error):
-            log.exception("failed to copy notification db")
+            self._cycle_error = "source DB unreadable (Full Disk Access?)"
             return
 
         try:
-            conn = sqlite3.connect(tmp)
-
-            # Build app_id → bundle identifier map if the app table exists
             app_map = {}
             try:
-                for row in conn.execute("SELECT app_id, identifier FROM app"):
-                    app_map[row[0]] = row[1]
+                for app_id, ident in conn.execute("SELECT app_id, identifier FROM app"):
+                    app_map[app_id] = ident
             except sqlite3.OperationalError:
                 pass
 
-            # First run: skip historical notifications, just set watermark to current max
-            if self._last_id is None:
-                row = conn.execute("SELECT MAX(rec_id) FROM record").fetchone()
-                self._last_id = row[0] or 0
-                conn.close()
-                self.set_watermark(str(self._last_id))
-                log.info(
-                    "[%s] first run — skipping existing notifications, tracking new only",
-                    self.name,
-                )
-                return
-
-            # macOS rebuilds this DB after corruption, restarting rec_id far
-            # below our watermark. Rebase to the first record newer than the
-            # last one we stored so the gap is picked up without duplicates.
-            max_rec = conn.execute("SELECT MAX(rec_id) FROM record").fetchone()[0] or 0
-            if max_rec < self._last_id:
-                last_ts = self.db.last_timestamp("notification_events") or 0
-                row = conn.execute(
-                    "SELECT MIN(rec_id) - 1 FROM record WHERE delivered_date > ?",
-                    (last_ts - _MAC_EPOCH_OFFSET,),
-                ).fetchone()
-                new_id = max_rec if row[0] is None else row[0]
-                log.warning(
-                    "[%s] notification DB was reset (max id %d < watermark %d); rebasing to %d",
-                    self.name, max_rec, self._last_id, new_id,
-                )
-                self._last_id = new_id
-                self.set_watermark(str(new_id))
-
-            cur = conn.execute(
-                """SELECT rec_id, app_id, delivered_date, data
-                   FROM record
-                   WHERE rec_id > ?
-                   ORDER BY rec_id""",
-                (self._last_id,),
-            )
-
-            events = []
-            max_id = self._last_id
-            for rec_id, app_id, delivered_date, data in cur:
-                app_name = app_map.get(app_id, str(app_id or ""))
-                content = ""
-                if data:
-                    try:
-                        plist = plistlib.loads(data)
-                        # Extract notification body from the plist
-                        if isinstance(plist, dict):
-                            req = plist.get("req", {})
-                            if isinstance(req, dict):
-                                content = str(req.get("body", ""))
-                    except Exception:
-                        pass
-
-                events.append(Event(
-                    table="notification_events",
-                    columns=["timestamp", "app_name", "content_preview", "response_latency_s"],
-                    values=(
-                        delivered_date + _MAC_EPOCH_OFFSET if delivered_date else time.time(),
-                        app_name, content, 0,
-                    ),
-                ))
-                max_id = max(max_id, rec_id)
-
+            rows = conn.execute(
+                """SELECT rec_id, uuid, app_id, delivered_date, request_date, data
+                   FROM record ORDER BY rec_id"""
+            ).fetchall()
+        except sqlite3.DatabaseError as e:
+            self.soft_error(f"notification DB read failed, will retry: {e}")
+            return
+        finally:
             conn.close()
 
-            if events:
-                self.buffer.push_many(events)
-                self._last_id = max_id
-                self.set_watermark(str(max_id))
-                log.info("[%s] collected %d notifications", self.name, len(events))
-        except sqlite3.OperationalError:
-            log.warning(
-                "notification DB query failed (schema may have changed on this macOS version)",
-                exc_info=True,
-            )
-        finally:
-            for path in (tmp, tmp + "-wal", tmp + "-shm"):
-                Path(path).unlink(missing_ok=True)
+        def key(rec_id, uuid) -> str:
+            return uuid.hex() if isinstance(uuid, bytes) else str(uuid or rec_id)
+
+        if self._seen is None:
+            # First run, or migrating from the rec_id watermark: treat what is
+            # already there as seen (except rows past the legacy watermark).
+            legacy = self._legacy_last_id
+            self._seen = [
+                key(r[0], r[1]) for r in rows if legacy is None or r[0] <= legacy
+            ]
+            rows = [r for r in rows if legacy is not None and r[0] > legacy]
+            if legacy is None:
+                self._save()
+                log.info("[%s] first run — tracking new notifications only", self.name)
+                return
+
+        seen = set(self._seen)
+        now = time.time()
+        events = []
+        for rec_id, uuid, app_id, delivered, requested, data in rows:
+            k = key(rec_id, uuid)
+            if k in seen:
+                continue
+            seen.add(k)
+            self._seen.append(k)
+            events.append(Event(
+                table="notification_events",
+                columns=["timestamp", "app_name", "content_preview", "response_latency_s"],
+                values=(_event_ts(delivered, requested, now),
+                        app_map.get(app_id, str(app_id or "")), _content(data), 0),
+            ))
+
+        if events or self._legacy_last_id is not None:
+            self._legacy_last_id = None
+            self._seen = self._seen[-_SEEN_KEEP:]
+            self._save()
+        if events:
+            self.buffer.push_many(events)
+            log.info("[%s] collected %d notifications", self.name, len(events))
+
+    def _save(self) -> None:
+        self.set_watermark(json.dumps({"uuids": self._seen}))

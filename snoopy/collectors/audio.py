@@ -2,14 +2,13 @@
 
 Uses the CoreAudio C API (via ctypes) to check whether the default
 input/output audio devices are running. When a device becomes active,
-runs a targeted lsof to identify which process is using it.
+asks CoreAudio which processes are doing input/output.
 Logs transitions only (active → inactive, inactive → active).
 """
 
 import ctypes
 import ctypes.util
 import logging
-import subprocess
 import time
 from ctypes import Structure, byref, c_uint32, sizeof
 
@@ -82,25 +81,73 @@ def _is_device_running(device_id: int) -> bool:
     return running.value != 0 if status == 0 else False
 
 
-def _find_audio_process() -> str:
-    """Best-effort: find the process name currently using audio via lsof."""
-    try:
-        result = subprocess.run(
-            ["lsof", "+c", "0", "-F", "cn", "+d", "/dev/"],
-            capture_output=True, text=True, timeout=3,
-        )
-        # Look for processes with audio-related file descriptors
-        for line in result.stdout.split("\n"):
-            lower = line.lower()
-            if "audio" in lower or "coreaudio" in lower:
-                # Extract process name from lsof -F format
-                if line.startswith("c"):
-                    return line[1:]
-    except (subprocess.TimeoutExpired, FileNotFoundError):
-        pass
+kAudioHardwarePropertyProcessObjectList = _fourcc("prs#")
+kAudioProcessPropertyPID = _fourcc("ppid")
+kAudioProcessPropertyIsRunningInput = _fourcc("piri")
+kAudioProcessPropertyIsRunningOutput = _fourcc("piro")
 
-    # Fallback: check common audio apps via the frontmost app
+
+def _get_u32(obj_id: int, selector: int) -> int | None:
+    addr = AudioObjectPropertyAddress(
+        selector, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain,
+    )
+    val = c_uint32(0)
+    size = c_uint32(sizeof(c_uint32))
+    status = _ca.AudioObjectGetPropertyData(
+        c_uint32(obj_id), byref(addr), c_uint32(0), None, byref(size), byref(val)
+    )
+    return val.value if status == 0 else None
+
+
+def _process_name(pid: int) -> str:
+    try:
+        from AppKit import NSRunningApplication
+        app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+        if app is not None and app.localizedName():
+            return str(app.localizedName())
+    except Exception:
+        pass
+    buf = ctypes.create_string_buffer(256)
+    libproc = ctypes.CDLL(ctypes.util.find_library("proc") or "/usr/lib/libproc.dylib")
+    if libproc.proc_name(pid, buf, 256) > 0:
+        return buf.value.decode("utf-8", "replace")
     return ""
+
+
+def _find_audio_process(is_input: bool) -> str:
+    """Name(s) of the processes currently doing input/output audio.
+
+    Uses CoreAudio process objects (macOS 14.4+). The old lsof grep for
+    "audio" in /dev never matched, so process_name was empty in every row.
+    """
+    if not _ca:
+        return ""
+    addr = AudioObjectPropertyAddress(
+        kAudioHardwarePropertyProcessObjectList, kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain,
+    )
+    size = c_uint32(0)
+    if _ca.AudioObjectGetPropertyDataSize(
+        c_uint32(kAudioObjectSystemObject), byref(addr), c_uint32(0), None, byref(size)
+    ) != 0 or size.value == 0:
+        return ""
+    count = size.value // sizeof(c_uint32)
+    ids = (c_uint32 * count)()
+    if _ca.AudioObjectGetPropertyData(
+        c_uint32(kAudioObjectSystemObject), byref(addr), c_uint32(0), None,
+        byref(size), ids,
+    ) != 0:
+        return ""
+    selector = (kAudioProcessPropertyIsRunningInput if is_input
+                else kAudioProcessPropertyIsRunningOutput)
+    names = []
+    for obj in ids:
+        if _get_u32(obj, selector):
+            pid = _get_u32(obj, kAudioProcessPropertyPID)
+            name = _process_name(pid) if pid else ""
+            if name and name not in names:
+                names.append(name)
+    return ", ".join(names)
 
 
 AUDIO_INTERVAL = 3  # seconds
@@ -124,12 +171,16 @@ class AudioCollector(BaseCollector):
 
     def collect(self) -> None:
         now = time.time()
+        # Re-read the default devices every poll: switching to headphones or
+        # AirPods changes them, and the IDs cached at startup went stale.
+        self._input_device = _get_default_device(is_input=True)
+        self._output_device = _get_default_device(is_input=False)
 
         # Check mic
         if self._input_device:
             mic_active = _is_device_running(self._input_device)
             if mic_active != self._last_mic_active:
-                process = _find_audio_process() if mic_active else self._last_mic_process
+                process = _find_audio_process(True) if mic_active else self._last_mic_process
                 self.buffer.push(Event(
                     table="audio_events",
                     columns=["timestamp", "device_type", "is_active", "process_name"],
@@ -142,7 +193,8 @@ class AudioCollector(BaseCollector):
         if self._output_device:
             speaker_active = _is_device_running(self._output_device)
             if speaker_active != self._last_speaker_active:
-                process = _find_audio_process() if speaker_active else self._last_speaker_process
+                process = (_find_audio_process(False) if speaker_active
+                           else self._last_speaker_process)
                 self.buffer.push(Event(
                     table="audio_events",
                     columns=["timestamp", "device_type", "is_active", "process_name"],

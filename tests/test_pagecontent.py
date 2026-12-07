@@ -169,7 +169,50 @@ class TestPageContentCollector:
             c._last_fetch_ts = 0
             c.collect()
 
+        # A one-line change on the same page within a minute is held back...
+        assert buf.push.call_count == 1
+        # ...and stored when Chrome loses focus.
+        with patch("snoopy.collectors.pagecontent._chrome_is_frontmost", return_value=False), \
+             patch("snoopy.collectors.pagecontent._fetch_page_content", return_value=None):
+            c.collect()
         assert buf.push.call_count == 2
+        assert "New message just appeared" in buf.push.call_args[0][0].values[4]
+
+    def test_large_change_emits_immediately(self):
+        c, buf = _make_collector()
+        data1 = _sample_data()
+        data2 = _sample_data()
+        data2["content"] = [{"type": "text", "text": f"line {i}"} for i in range(20)]
+        with patch("snoopy.collectors.pagecontent._chrome_is_frontmost", return_value=True), \
+             patch("snoopy.collectors.pagecontent._fetch_page_content", side_effect=[data1, data2]):
+            c.collect()
+            c._last_fetch_ts = 0
+            c.collect()
+        assert buf.push.call_count == 2
+
+    def test_revisited_identical_page_not_stored_twice(self):
+        c, buf = _make_collector()
+        a = _sample_data()
+        b = _sample_data()
+        b["url"] = "https://example.com/other"
+        b["content"] = [{"type": "text", "text": "other page"}]
+        with patch("snoopy.collectors.pagecontent._chrome_is_frontmost", return_value=True), \
+             patch("snoopy.collectors.pagecontent._fetch_page_content", side_effect=[a, b, a]):
+            for _ in range(3):
+                c._last_fetch_ts = 0
+                c.collect()
+        assert buf.push.call_count == 2
+
+    def test_huge_page_is_capped(self):
+        c, buf = _make_collector()
+        data = _sample_data()
+        data["content"] = [{"type": "text", "text": "x" * 1000} for _ in range(1000)]
+        with patch("snoopy.collectors.pagecontent._chrome_is_frontmost", return_value=True), \
+             patch("snoopy.collectors.pagecontent._fetch_page_content", return_value=data):
+            c.collect()
+        stored = buf.push.call_args[0][0].values[4]
+        assert len(stored) <= 256 * 1024 + 100
+        assert "truncated" in stored
 
     def test_no_collect_when_not_focused(self):
         c, buf = _make_collector()
