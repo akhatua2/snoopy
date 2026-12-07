@@ -1,11 +1,11 @@
 """snoopy CLI — install, start, stop, and manage the snoopy daemon."""
 
 import argparse
+import plistlib
 import shutil
 import sqlite3
 import subprocess
 import sys
-import textwrap
 import time
 from pathlib import Path
 
@@ -42,47 +42,45 @@ def _pid() -> int | None:
     return None
 
 
-def _generate_plist() -> str:
-    python = _python()
-    root = _project_root()
-    data = DATA_DIR
-    return textwrap.dedent(f"""\
-        <?xml version="1.0" encoding="UTF-8"?>
-        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
-          "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-        <plist version="1.0">
-        <dict>
-            <key>Label</key>
-            <string>{_PLIST_LABEL}</string>
-            <key>ProgramArguments</key>
-            <array>
-                <string>{python}</string>
-                <string>-m</string>
-                <string>snoopy.daemon</string>
-            </array>
-            <key>EnvironmentVariables</key>
-            <dict>
-                <key>PATH</key>
-                <string>/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
-                <key>SNOOPY_DATA_DIR</key>
-                <string>{data}</string>
-            </dict>
-            <key>WorkingDirectory</key>
-            <string>{root}</string>
-            <key>RunAtLoad</key>
-            <true/>
-            <key>KeepAlive</key>
-            <true/>
-            <key>ProcessType</key>
-            <string>Background</string>
-            <key>LowPriorityBackgroundIO</key>
-            <true/>
-            <key>StandardOutPath</key>
-            <string>{data}/snoopy.stdout.log</string>
-            <key>StandardErrorPath</key>
-            <string>{data}/snoopy.stderr.log</string>
-        </dict>
-        </plist>""")
+_AGENT_PATH = "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+_AGENTS = {
+    # label: (module, ProcessType, log file prefix)
+    "com.snoopy.daemon": ("snoopy.daemon", "Background", "snoopy"),
+    "com.snoopy.menubar": ("snoopy.menubar", "Interactive", "menubar"),
+}
+
+
+def _agent_plist_path(label: str) -> Path:
+    return Path.home() / "Library/LaunchAgents" / f"{label}.plist"
+
+
+def _generate_plist(label: str = _PLIST_LABEL) -> str:
+    """LaunchAgent for one of Snoopy's processes. Runs through Snoopy.app when
+    it is installed, so macOS shows privacy grants as "Snoopy"."""
+    from snoopy import app_bundle
+
+    module, process_type, log = _AGENTS[label]
+    if app_bundle.EXECUTABLE.exists():
+        program = app_bundle.program_arguments(module)
+    else:
+        program = [_python(), "-m", module]
+    agent = {
+        "Label": label,
+        "ProgramArguments": program,
+        "EnvironmentVariables": {
+            "PATH": _AGENT_PATH,
+            "SNOOPY_DATA_DIR": str(DATA_DIR),
+        },
+        "WorkingDirectory": str(_project_root()),
+        "RunAtLoad": True,
+        "KeepAlive": True,
+        "ProcessType": process_type,
+        "StandardOutPath": f"{DATA_DIR}/{log}.stdout.log",
+        "StandardErrorPath": f"{DATA_DIR}/{log}.stderr.log",
+    }
+    if process_type == "Background":
+        agent["LowPriorityBackgroundIO"] = True
+    return plistlib.dumps(agent).decode()
 
 
 # ── Permissions ───────────────────────────────────────────────────────────
@@ -372,9 +370,14 @@ def cmd_health(args: argparse.Namespace) -> None:
         print("No database yet.")
         return
 
+    from snoopy.health import data_quality, missing_helpers, run_statuses
+
     conn = sqlite3.connect(str(DB_PATH))
     results = run_checks(conn)
+    statuses = run_statuses(conn)
+    issues = data_quality(conn)
     conn.close()
+    helpers = missing_helpers()
 
     icons = {"ok": "✓", "stale": "✗", "no_data": "✗", "unknown": "?"}
     print("\n  snoopy health\n  ──────────────────\n")
@@ -391,8 +394,32 @@ def cmd_health(args: argparse.Namespace) -> None:
         if r.note and r.status != "ok":
             print(f"       {r.note}")
         any_stale = any_stale or r.stale
+
+    bad_runs = [s for s in statuses if s.status != "ok"]
+    print("\n  collectors running")
+    if not statuses:
+        print("  ?  no run status yet (written by the daemon after restart)")
+    elif not bad_runs:
+        print(f"  ✓  all {len(statuses)} collectors completing cycles without errors")
+    for s in bad_runs:
+        detail = f"{s.errors_since_ok} failed cycles: {s.error}" if s.status == "erroring" \
+            else "no successful cycle recently"
+        print(f"  ✗  {s.name:<20} {s.status:<12} {detail[:110]}")
+
+    print("\n  helpers")
+    if helpers:
+        for h in helpers:
+            print(f"  ✗  {h} missing or not executable")
+    else:
+        print("  ✓  all helper binaries present")
+
+    print("\n  data quality")
+    if not issues:
+        print("  ✓  no duplicates, empty key columns, or future-dated rows")
+    for i in issues:
+        print(f"  ✗  {i.table:<20} {i.problem}")
     print()
-    if any_stale:
+    if any_stale or bad_runs or helpers or issues:
         raise SystemExit(1)
 
 
@@ -410,6 +437,25 @@ def cmd_journal(args: argparse.Namespace) -> None:
 
     for path in write_journal(start, end, progress):
         print(f"wrote {path}")
+
+
+def cmd_app(args: argparse.Namespace) -> None:
+    """Build Snoopy.app and point the launch agents at it."""
+    from snoopy import app_bundle
+
+    path = app_bundle.build()
+    signed = app_bundle.signing_identity() != "-"
+    print(f"  [+] Built {path} ({'signed' if signed else 'ad-hoc signed'})")
+    for label in _AGENTS:
+        plist = _agent_plist_path(label)
+        if not plist.exists():
+            continue
+        subprocess.run(["launchctl", "unload", str(plist)], capture_output=True)
+        plist.write_text(_generate_plist(label))
+        subprocess.run(["launchctl", "load", "-w", str(plist)], capture_output=True)
+        print(f"  [+] {label} now runs through Snoopy.app")
+    print("\n  Grant Snoopy in System Settings > Privacy & Security:"
+          "\n  Full Disk Access, Accessibility, Screen & System Audio Recording.")
 
 
 # ── Main ─────────────────────────────────────────────────────────────────
@@ -433,6 +479,7 @@ def main() -> None:
     sub.add_parser("restart", help="restart the daemon")
     sub.add_parser("status", help="show daemon status and stats")
     sub.add_parser("menubar", help="launch the macOS menu bar app")
+    sub.add_parser("app", help="build Snoopy.app and run the agents through it")
 
     p_logs = sub.add_parser("logs", help="show recent log output")
     p_logs.add_argument("-n", "--lines", type=int, default=30,
@@ -458,6 +505,7 @@ def main() -> None:
         "status": cmd_status,
         "logs": cmd_logs,
         "menubar": cmd_menubar,
+        "app": cmd_app,
         "journal": cmd_journal,
         "health": cmd_health,
     }

@@ -1,0 +1,57 @@
+// Snoopy.app launcher.
+//
+// launchd starts this executable (inside Snoopy.app) with the Python module
+// to run, e.g. `Snoopy -m snoopy.daemon`. It runs the project's Python as a
+// child process and stays alive as its parent. macOS attributes a child's
+// privacy access to its "responsible" app, so Full Disk Access, Accessibility
+// and the other grants show up as "Snoopy" with its icon instead of as
+// anonymous `python3` entries tied to whichever interpreter happens to be
+// installed.
+//
+// Started with no arguments (double-clicked in Finder), it makes sure the
+// menu bar agent is running and exits, so it never starts a duplicate.
+
+import Foundation
+
+let info = Bundle.main.infoDictionary ?? [:]
+guard let root = info["SnoopyRoot"] as? String else {
+    FileHandle.standardError.write("Snoopy: SnoopyRoot missing from Info.plist\n".data(using: .utf8)!)
+    exit(78)  // EX_CONFIG
+}
+
+var args = Array(CommandLine.arguments.dropFirst())
+if args.isEmpty {
+    let kick = Process()
+    kick.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+    kick.arguments = ["kickstart", "gui/\(getuid())/com.snoopy.menubar"]
+    try? kick.run()
+    kick.waitUntilExit()
+    exit(0)
+}
+
+let child = Process()
+child.executableURL = URL(fileURLWithPath: root + "/.venv/bin/python3")
+child.arguments = args
+child.currentDirectoryURL = URL(fileURLWithPath: root)
+
+// Pass launchd's stop signals on to Python so it shuts down cleanly.
+var sources: [DispatchSourceSignal] = []
+for sig in [SIGTERM, SIGINT, SIGHUP] {
+    signal(sig, SIG_IGN)
+    let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+    src.setEventHandler { if child.isRunning { kill(child.processIdentifier, sig) } }
+    src.resume()
+    sources.append(src)
+}
+
+child.terminationHandler = { p in
+    exit(p.terminationReason == .uncaughtSignal ? 128 + p.terminationStatus : p.terminationStatus)
+}
+
+do {
+    try child.run()
+} catch {
+    FileHandle.standardError.write("Snoopy: cannot start \(root)/.venv/bin/python3: \(error)\n".data(using: .utf8)!)
+    exit(69)  // EX_UNAVAILABLE
+}
+dispatchMain()
