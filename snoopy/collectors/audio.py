@@ -88,6 +88,8 @@ kAudioProcessPropertyIsRunningOutput = _fourcc("piro")
 
 
 def _get_u32(obj_id: int, selector: int) -> int | None:
+    if not _ca:
+        return None
     addr = AudioObjectPropertyAddress(
         selector, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain,
     )

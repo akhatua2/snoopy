@@ -7,6 +7,7 @@ import json
 import logging
 import threading
 import time
+from typing import Any
 
 from snoopy.buffer import EventBuffer
 from snoopy.db import Database
@@ -85,7 +86,7 @@ class BaseCollector(abc.ABC):
 
     def _record_run(self, ok: bool, error: str = "") -> None:
         now = time.time()
-        st = getattr(self, "_run_status", None)
+        st: dict[str, Any] | None = getattr(self, "_run_status", None)
         if st is None:
             st = self._run_status = {
                 "last_ok": None, "last_error": None, "error": "",
@@ -117,14 +118,19 @@ class BaseCollector(abc.ABC):
         self._cycle_error = message
         log.warning("[%s] %s", self.name, message)
 
+    def _take_cycle_error(self) -> str | None:
+        return self._cycle_error
+
     # ── internal ────────────────────────────────────────────────────────
     def _run_loop(self) -> None:
         while not self._stop_event.is_set():
             self._cycle_error: str | None = None
             try:
                 self.collect()
-                if self._cycle_error:
-                    self._record_run(False, self._cycle_error)
+                # Read back via a method: collect() may have set it.
+                error = self._take_cycle_error()
+                if error:
+                    self._record_run(False, error)
                 else:
                     self._record_run(True)
             except Exception as e:
