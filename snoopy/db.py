@@ -32,6 +32,7 @@ _VALID_TABLES = frozenset({
     "calendar_changes", "oura_daily", "mail_events", "note_events",
     "reminder_events", "zoom_events", "slack_events",
     "whatsapp_events", "page_content_events", "dock_events",
+    "screen_frames",
     "collector_state", "daemon_health",
 })
 
@@ -410,6 +411,22 @@ CREATE TABLE IF NOT EXISTS dock_events (
 );
 CREATE INDEX IF NOT EXISTS idx_dock_ts ON dock_events(timestamp);
 
+CREATE TABLE IF NOT EXISTS screen_frames (
+    id INTEGER PRIMARY KEY,
+    timestamp REAL NOT NULL,
+    trigger TEXT,           -- switch | check | leave
+    display_id INTEGER,
+    app_name TEXT,
+    bundle_id TEXT,
+    window_title TEXT,
+    path TEXT,              -- NULL once the image has been pruned
+    width INTEGER,
+    height INTEGER,
+    bytes INTEGER,
+    hidden_windows INTEGER  -- private windows blacked out in this frame
+);
+CREATE INDEX IF NOT EXISTS idx_screen_frames_ts ON screen_frames(timestamp);
+
 CREATE TABLE IF NOT EXISTS collector_state (
     id INTEGER PRIMARY KEY,
     collector_name TEXT UNIQUE NOT NULL,
@@ -601,6 +618,19 @@ class Database:
         with self._lock:
             row = conn.execute(sql, params).fetchone()
         return row[0] if row else None
+
+    def query(self, sql: str, params: tuple = ()) -> list[tuple]:
+        """All rows of a read query."""
+        conn = self._ensure_conn()
+        with self._lock:
+            return conn.execute(sql, params).fetchall()
+
+    def executemany(self, sql: str, rows: list[tuple]) -> None:
+        """Run one write statement for many parameter rows, in a transaction."""
+        conn = self._ensure_conn()
+        with self._lock:
+            with conn:
+                conn.executemany(sql, rows)
 
     def exists(self, sql: str, params: tuple = ()) -> bool:
         """True if ``sql`` returns at least one row."""

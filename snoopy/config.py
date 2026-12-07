@@ -82,6 +82,24 @@ PAGECONTENT_DEEP_DOMAINS = frozenset({
 })
 DOCK_INTERVAL = 5
 
+# ── Screen capture (see snoopy/screen/policy.py for the rules) ─────────
+SCREEN_ENABLED = os.environ.get("SNOOPY_SCREEN", "1") == "1"
+SCREEN_INTERVAL = 2         # cheap window-list poll; captures happen far less often
+SCREEN_DWELL_S = 4          # stay this long after a switch before the shot
+SCREEN_CHECK_S = 15         # change check while you stay in one window
+SCREEN_WINDOW_GAP_S = 60    # at most one kept frame per window per minute
+SCREEN_RESTLESS_S = 300     # windows changing without your input (video, calls)
+SCREEN_PROGRESS_S = 120     # work that keeps changing: a frame every 2 min
+SCREEN_HOURLY_CAP = 120
+SCREEN_PRESENT_S = 120      # no input for this long = idle: checks back off
+SCREEN_IDLE_MAX_S = 1200    # ...doubling from SCREEN_CHECK_S up to this
+SCREEN_QUALITY = 0.5        # HEIC quality; ~75 KB per frame at point size
+SCREEN_SCALE = 1.0          # 1.0 = point size (1512x982 on a 14"); 2.0 = native Retina
+SCREEN_KEEP_DAYS = 14
+SCREEN_MAX_BYTES = 2 * 1024**3
+SCREEN_DIR = DATA_DIR / "screens"
+SCREEN_TRACE = os.environ.get("SNOOPY_SCREEN_TRACE", "0") == "1"  # log every decision
+
 # ── Linus continual training ─────────────────────────────────────────
 # Paused by default: the Modal workspace is disabled, so every 12h cycle failed
 # after rebuilding a ~760 MB dataset. Set SNOOPY_LINUS_AUTO_TRAIN=1 to re-enable.
