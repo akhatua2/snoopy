@@ -429,7 +429,10 @@ def cmd_journal(args: argparse.Namespace) -> None:
     from snoopy.journal import write_journal
 
     today = dt.date.today()
-    start = dt.date.fromisoformat(args.since) if args.since else today - dt.timedelta(days=args.days - 1)
+    if args.since:
+        start = dt.date.fromisoformat(args.since)
+    else:
+        start = today - dt.timedelta(days=args.days - 1)
     end = dt.date.fromisoformat(args.until) if args.until else today
 
     def progress(i, n, s):

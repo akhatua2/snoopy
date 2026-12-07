@@ -15,7 +15,6 @@ import time
 from logging.handlers import RotatingFileHandler
 
 from snoopy.buffer import EventBuffer
-from snoopy.health import run_checks
 from snoopy.collectors.applifecycle import AppLifecycleCollector
 from snoopy.collectors.audio import AudioCollector
 from snoopy.collectors.battery import BatteryCollector
@@ -41,14 +40,15 @@ from snoopy.collectors.wifi import WifiCollector
 from snoopy.collectors.window import WindowCollector
 from snoopy.collectors.zoom import ZoomCollector
 from snoopy.config import (
-    HEALTH_CHECK_INTERVAL,
     BUFFER_FLUSH_INTERVAL,
     DATA_DIR,
+    HEALTH_CHECK_INTERVAL,
     HEALTH_HEARTBEAT_INTERVAL,
     LOG_PATH,
     PID_PATH,
 )
 from snoopy.db import Database
+from snoopy.health import run_checks
 
 log = logging.getLogger("snoopy")
 

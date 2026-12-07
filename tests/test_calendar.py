@@ -294,7 +294,8 @@ class TestCalendarChurn:
         c.collect()  # stays — must not log "added" again
         conn = db._ensure_conn()
         adds = conn.execute(
-            "SELECT COUNT(*) FROM calendar_changes WHERE change_type='added' AND event_uid='ABC-123'"
+            "SELECT COUNT(*) FROM calendar_changes "
+            "WHERE change_type='added' AND event_uid='ABC-123'"
         ).fetchone()[0]
         status = conn.execute(
             "SELECT status FROM calendar_events WHERE event_uid='ABC-123'"
