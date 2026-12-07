@@ -1,0 +1,196 @@
+"""Tests for the Peek cat animation and the menu-bar panel's data."""
+
+import sqlite3
+import time
+from datetime import datetime
+
+import pytest
+
+from snoopy import cat_icon
+from snoopy.cat_icon import pose
+
+# ── Cat poses ────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("state", cat_icon.STATES)
+def test_every_state_has_a_pose_at_any_time(state):
+    for t in (0.0, 0.37, 1.0, 2.9, 31.0, 1000.0):
+        p = pose(state, t)
+        assert 0.0 <= p.blink <= 1.2
+        assert p.key() == pose(state, t).key()  # deterministic
+
+
+def test_idle_blinks_briefly():
+    closed = [t / 100 for t in range(450) if pose(cat_icon.IDLE, t / 100).blink < 0.5]
+    assert closed, "idle should blink once per 4.5 s cycle"
+    assert max(closed) - min(closed) < 0.2  # a quick blink, not a long one
+
+
+def test_screenshot_blink_is_longer_and_deeper_than_idle():
+    def closed_time(state):
+        return sum(pose(state, t / 100).blink < 0.5 for t in range(300)) / 100
+
+    assert closed_time(cat_icon.SHOT) > 2 * closed_time(cat_icon.IDLE)
+    assert min(pose(cat_icon.SHOT, t / 100).blink for t in range(300)) <= 0.05
+    assert max(pose(cat_icon.SHOT, t / 100).head_dy for t in range(300)) > 5  # nods
+
+
+def test_peek_rises_then_settles():
+    assert pose(cat_icon.PEEK, 0.0).head_dy == pytest.approx(240)
+    assert pose(cat_icon.PEEK, 1.0).head_dy == pytest.approx(0, abs=1e-6)
+    assert pose(cat_icon.PEEK, 2.0).head_dy == 0
+
+
+def test_wake_opens_eyes_gradually_without_popping_up():
+    assert pose(cat_icon.WAKE, 0.0).eyes_closed
+    opening = [pose(cat_icon.WAKE, t / 100).blink for t in range(15, 60, 5)]
+    assert opening == sorted(opening) and opening[0] < 0.3
+    assert all(pose(cat_icon.WAKE, t / 100).head_dy == 0 for t in range(100))
+
+
+def test_sleep_has_closed_eyes_and_zs():
+    p = pose(cat_icon.SLEEP, 2.0)
+    assert p.eyes_closed and len(p.zs) == 2
+    assert any(o > 0 for o, _, _ in p.zs)
+
+
+def test_alert_hops_up_then_rests():
+    lifts = [pose(cat_icon.ALERT, t / 100).head_dy for t in range(200)]
+    assert min(lifts) < -30  # jumps (negative = up)
+    assert all(d <= 0 for d in lifts)  # never sinks below its resting place
+    assert lifts[-10:] == [0.0] * 10  # rests at the end of each cycle
+
+
+def test_think_shows_dots_and_alert_shows_badge():
+    assert len(pose(cat_icon.THINK, 0.3).dots) == 3
+    assert pose(cat_icon.ALERT, 0.7).badge > 0
+    assert pose(cat_icon.IDLE, 0.7).badge == 0
+
+
+def test_reduce_motion_gives_static_frames():
+    for state in cat_icon.STATES:
+        assert pose(state, 0.1, reduce_motion=True).key() == pose(
+            state, 9.9, reduce_motion=True
+        ).key()
+
+
+def test_idle_frames_mostly_unchanged_so_redraws_are_rare():
+    keys = [pose(cat_icon.IDLE, t / 12).key() for t in range(10 * 12, 30 * 12)]
+    changes = sum(a != b for a, b in zip(keys, keys[1:]))
+    assert changes < len(keys) * 0.25
+
+
+def test_render_draws_without_error():
+    AppKit = pytest.importorskip("AppKit")
+    for state in cat_icon.STATES:
+        for mono, h in ((True, 18), (False, 64)):
+            img = cat_icon.render(pose(state, 0.5), mono=mono, height=h)
+            assert img.isTemplate() == mono
+            # Force the lazy drawing handler to run.
+            rep = AppKit.NSBitmapImageRep.alloc().initWithData_(img.TIFFRepresentation())
+            assert rep.pixelsHigh() > 0
+
+
+# ── Panel stats ──────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def stats_db(tmp_path):
+    path = tmp_path / "snoopy.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE window_events (id INTEGER PRIMARY KEY, timestamp REAL NOT NULL);
+        CREATE TABLE shell_events (id INTEGER PRIMARY KEY, timestamp REAL NOT NULL);
+        CREATE TABLE daemon_health (id INTEGER PRIMARY KEY, timestamp REAL NOT NULL,
+                                    event_type TEXT, details TEXT);
+        CREATE TABLE collector_state (collector_name TEXT PRIMARY KEY, last_watermark TEXT,
+                                      updated_at REAL);
+        """
+    )
+    conn.commit()
+    yield path, conn
+    conn.close()
+
+
+def test_gather_stats_counts_only_today(stats_db, monkeypatch):
+    from snoopy import menubar
+
+    monkeypatch.setattr("snoopy.health.missing_helpers", lambda: [])
+    path, conn = stats_db
+    now = datetime(2026, 12, 7, 15, 0).timestamp()
+    midnight = datetime(2026, 12, 7).timestamp()
+    conn.executemany("INSERT INTO window_events (timestamp) VALUES (?)",
+                     [(midnight + 10,), (now - 5,), (midnight - 10,)])
+    conn.execute("INSERT INTO shell_events (timestamp) VALUES (?)", (now - 60,))
+    conn.execute("INSERT INTO shell_events (timestamp) VALUES (?)", (now + 86400,))  # bogus future
+    conn.execute("INSERT INTO daemon_health (timestamp, event_type) VALUES (?, 'startup')",
+                 (now - 3600,))
+    conn.execute("INSERT INTO daemon_health (timestamp, event_type) VALUES (?, 'heartbeat')",
+                 (now - 10,))
+    conn.commit()
+
+    stats = menubar.gather_stats(path, now=now)
+    assert stats.events_today == 3  # daemon_health is bookkeeping, not events
+    assert stats.db_bytes and stats.db_bytes > 0
+    assert stats.problems == ()
+
+
+def test_gather_stats_reports_failing_collectors(stats_db, monkeypatch):
+    import json
+
+    from snoopy import menubar
+
+    monkeypatch.setattr("snoopy.health.missing_helpers", lambda: ["ax_reader"])
+    path, conn = stats_db
+    now = time.time()
+    conn.execute("INSERT INTO daemon_health (timestamp, event_type) VALUES (?, 'heartbeat')",
+                 (now - 10,))
+    conn.executemany(
+        "INSERT INTO collector_state VALUES (?, ?, ?)",
+        [
+            ("run:window", json.dumps({"last_ok": now - 5, "interval": 5}), now),
+            ("run:mail", json.dumps({"last_ok": now - 900, "last_error": now - 5,
+                                     "error": "locked", "interval": 60}), now),
+        ],
+    )
+    conn.commit()
+
+    stats = menubar.gather_stats(path, now=now, counts=False)
+    assert (stats.collectors_ok, stats.collectors_total) == (1, 2)
+    assert stats.problems == ("mail", "helper:ax_reader")
+    assert stats.events_today is None
+
+
+def test_gather_stats_missing_db(tmp_path):
+    from snoopy import menubar
+
+    assert menubar.gather_stats(tmp_path / "nope.db").db_bytes is None
+
+
+def test_format_bytes():
+    from snoopy.menubar import format_bytes
+
+    assert format_bytes(3_808_256_000) == "3.8 GB"  # decimal, matches Finder
+    assert format_bytes(512) == "512 B"
+
+
+class TestDescribeIssue:
+    def test_none_when_healthy(self):
+        from snoopy.menubar import describe_issue
+        assert describe_issue([], []) is None
+
+    def test_full_disk_access_named_with_fix_link(self):
+        from snoopy.menubar import _FDA_URL, describe_issue
+        title, detail, url = describe_issue(
+            [("messages", "source DB unreadable (Full Disk Access?)"),
+             ("notifications", "source DB unreadable (Full Disk Access?)"),
+             ("zoom", "boom")], [])
+        assert title == "Needs Full Disk Access"
+        assert (detail, url) == ("Messages, Notifications", _FDA_URL)
+
+    def test_other_failures_and_helpers(self):
+        from snoopy.menubar import describe_issue
+        assert describe_issue([("zoom", "")], [])[0] == "Zoom isn't recording"
+        assert describe_issue([(n, "") for n in "abc"], [])[0] == "3 collectors aren't recording"
+        assert describe_issue([], ["slack_helper"])[:2] == ("Missing helper", "slack_helper")

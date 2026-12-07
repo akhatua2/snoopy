@@ -1,10 +1,23 @@
-"""snoopy menu bar — floating panel with animated pixel-art sprite."""
+"""snoopy menu bar: the Peek cat icon plus a compact status panel.
+
+Menu-bar icon: a template image of the cat (adapts to light/dark menu bars)
+whose animation reflects state: recording, starting, thinking (Linus
+training), paused, or needs attention (a collector is erroring or a helper
+binary is missing).
+
+Panel: recording toggle, today's stats, any issue that needs fixing, journal, quit.
+It borrows the app icon's aurora palette, muted.
+"""
 
 import os
 import signal
+import sqlite3
 import subprocess
 import threading
 import time
+import warnings
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import AppKit
@@ -12,173 +25,140 @@ import objc
 from Foundation import NSNotificationCenter, NSObject, NSTimer
 from PyObjCTools import AppHelper
 
+from snoopy import cat_icon
+
+# Layer colours go through NSColor.CGColor(), which PyObjC hands back as an
+# opaque pointer; it works, but warns on every call.
+warnings.filterwarnings("ignore", category=objc.ObjCPointerWarning)
+
 _USER_NAME = os.environ.get("SNOOPY_USER_NAME") or os.environ.get("USER") or "you"
 
 _PLIST_LABEL = "com.snoopy.daemon"
 _PLIST_DST = Path.home() / "Library/LaunchAgents" / f"{_PLIST_LABEL}.plist"
-_W, _H = 220, 210
+
+_W = 260
+_PAD = 14
+_ISSUE_H = 44  # height the issue row adds to the panel
+_PANEL_H = 188
 _RADIUS = 14.0
-_PX = 4  # each logical pixel = 4x4 points in the panel
+_FPS = 12
+_STATS_INTERVAL = 30.0  # refresh while the panel is open
+_ALERT_INTERVAL = 300.0  # background check that drives the "needs attention" cat
 
-# Sprite colors
-_BLACK = AppKit.NSColor.blackColor()
-_CREAM = AppKit.NSColor.colorWithRed_green_blue_alpha_(0.97, 0.98, 0.91, 1.0)
-_COLORS = {1: _BLACK, 2: _CREAM}
-
-
-def _rainbow_colors(tick, n_rows):
-    """Build per-row rainbow color list for the cream fill."""
-    colors = []
-    for row in range(n_rows):
-        hue = (tick * 0.08 + row * 0.08) % 1.0
-        colors.append(AppKit.NSColor.colorWithHue_saturation_brightness_alpha_(hue, 0.7, 1.0, 1.0))
-    return colors
+# Tables with a `timestamp` column that are bookkeeping, not captured activity.
+_NOT_EVENTS = {"collector_state", "daemon_health", "oura_daily", "calendar_events"}
 
 
-# ── Sprite data (22x12, 0=transparent 1=black 2=cream) ──────────────────
-
-# fmt: off
-IDLE = [
-    [0,0,0,0,1,1,0,0,0,0,0,0,0,0,1,0,0,0,0,1,0,0],
-    [0,0,0,1,2,2,1,0,0,0,0,0,0,1,2,1,0,0,1,2,1,0],
-    [0,0,0,1,2,2,1,0,0,0,0,0,0,1,2,1,0,0,1,2,1,0],
-    [0,1,1,2,1,1,0,0,0,0,0,0,0,1,2,2,1,1,2,2,1,0],
-    [1,2,2,1,0,0,0,0,1,1,1,1,0,1,2,2,2,2,2,2,1,0],
-    [1,2,2,1,0,0,0,1,2,2,2,2,1,1,2,1,2,2,1,2,1,0],
-    [1,2,2,1,0,0,1,2,2,2,2,2,1,2,2,2,1,1,2,2,2,1],
-    [1,2,2,2,1,1,1,2,2,2,1,2,2,1,1,1,2,2,1,1,1,0],
-    [0,1,1,1,2,2,1,2,2,2,2,1,2,2,2,2,1,1,2,1,0,0],
-    [0,0,0,0,1,1,1,2,2,2,2,2,1,2,2,2,2,2,1,2,1,0],
-    [0,0,0,0,1,1,1,2,2,2,2,2,1,2,2,2,2,2,1,2,1,0],
-    [0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0],
-]
-# fmt: on
-
-# Tail positions (rows 0-2, cols 0-6)
-# fmt: off
-_TAIL = {
-    'right': [
-        [0,0,0,0,1,1,0],
-        [0,0,0,1,2,2,1],
-        [0,0,0,1,2,2,1],
-    ],
-    'mid': [
-        [0,0,0,1,1,0,0],
-        [0,0,1,2,2,1,0],
-        [0,0,1,2,2,1,0],
-    ],
-    'left': [
-        [0,0,1,1,0,0,0],
-        [0,1,2,2,1,0,0],
-        [0,1,2,2,1,0,0],
-    ],
-}
-# fmt: on
-
-_TAIL_CYCLE = ["right", "mid", "left", "mid"]  # 4-tick period
+# ── Data ─────────────────────────────────────────────────────────────────
 
 
-def _compose_frame(tail="right", look="center", eyes="open", ear="both"):
-    """Build a sprite frame from independent animation layers."""
-    grid = [row[:] for row in IDLE]
-
-    # Tail position (rows 0-2, cols 0-6)
-    t = _TAIL[tail]
-    for r in range(3):
-        grid[r][:7] = t[r]
-
-    # Eye positions depend on look direction
-    if look == "left":
-        eye_cols = (14, 17)
-        grid[5][15] = 2
-        grid[5][18] = 2
-        grid[5][14] = 1
-        grid[5][17] = 1
-    elif look == "right":
-        eye_cols = (16, 19)
-        grid[5][15] = 2
-        grid[5][18] = 2
-        grid[5][16] = 1
-        grid[5][19] = 1
-    else:
-        eye_cols = (15, 18)
-
-    # Blink: set current eye positions to cream
-    if eyes == "closed":
-        grid[5][eye_cols[0]] = 2
-        grid[5][eye_cols[1]] = 2
-
-    # Ear twitch (row 0)
-    if ear == "left_down":
-        grid[0][14] = 0
-    elif ear == "right_down":
-        grid[0][19] = 0
-
-    return grid
+@dataclass
+class Stats:
+    events_today: int | None = None
+    collectors_ok: int | None = None
+    collectors_total: int | None = None
+    db_bytes: int | None = None
+    problems: tuple[str, ...] = ()  # names of failing collectors / missing helpers
+    issue: tuple[str, str, str] | None = None  # (title, detail, fix URL or "")
 
 
-# ── Sprite rendering ─────────────────────────────────────────────────────
+_FDA_URL = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
 
 
-class _SpriteView(AppKit.NSView):
-    """Draws a pixel grid with crisp nearest-neighbor style."""
-
-    _grid = None
-    _row_colors = None
-    _px = _PX
-
-    def isFlipped(self):
-        return True
-
-    def setGrid_(self, grid):
-        self._grid = grid
-        self.setNeedsDisplay_(True)
-
-    def setRowColors_(self, row_colors):
-        self._row_colors = row_colors
-
-    def drawRect_(self, dirty):
-        if not self._grid:
-            return
-        ctx = AppKit.NSGraphicsContext.currentContext()
-        ctx.setShouldAntialias_(False)
-        ctx.setImageInterpolation_(AppKit.NSImageInterpolationNone)
-        px = self._px
-        for y, row in enumerate(self._grid):
-            for x, cell in enumerate(row):
-                if cell == 2 and self._row_colors:
-                    c = self._row_colors[y]
-                else:
-                    c = _COLORS.get(cell)
-                if c:
-                    c.set()
-                    AppKit.NSRectFill(((x * px, y * px), (px, px)))
+def _nice(name: str) -> str:
+    return name.replace("_", " ").replace("pagecontent", "page content").capitalize()
 
 
-def _grid_to_image(grid, px=3, row_colors=None):
-    """Render a pixel grid to an NSImage (bottom-up coords)."""
-    rows, cols = len(grid), len(grid[0])
-    w, h = cols * px, rows * px
-    img = AppKit.NSImage.alloc().initWithSize_((w, h))
-    img.lockFocus()
-    ctx = AppKit.NSGraphicsContext.currentContext()
-    ctx.setShouldAntialias_(False)
-    ctx.setImageInterpolation_(AppKit.NSImageInterpolationNone)
-    for gy, row in enumerate(grid):
-        fy = (rows - 1 - gy) * px
-        for gx, cell in enumerate(row):
-            if cell == 2 and row_colors:
-                c = row_colors[gy]
-            else:
-                c = _COLORS.get(cell)
-            if c:
-                c.set()
-                AppKit.NSRectFill(((gx * px, fy), (px, px)))
-    img.unlockFocus()
-    return img
+def describe_issue(failing: list[tuple[str, str]], helpers: list[str]):
+    """One plain-language line for the panel: (title, detail, fix URL).
+
+    ``failing`` is (collector, error) for collectors that are not recording.
+    Missing permissions come first because they are the ones the user can fix.
+    """
+    if not failing and not helpers:
+        return None
+    fda = [n for n, err in failing if "Full Disk Access" in (err or "")]
+    if fda:
+        return ("Needs Full Disk Access", ", ".join(_nice(n) for n in fda), _FDA_URL)
+    if failing:
+        names = ", ".join(_nice(n) for n, _ in failing)
+        verb = "isn't" if len(failing) == 1 else "aren't"
+        return (f"{names} {verb} recording" if len(failing) <= 2
+                else f"{len(failing)} collectors aren't recording", names, "")
+    return ("Missing helper" + ("s" if len(helpers) > 1 else ""), ", ".join(helpers), "")
 
 
-# ── Helpers ──────────────────────────────────────────────────────────────
+def _db_path() -> Path:
+    import snoopy.config as config
+
+    return config.DB_PATH
+
+
+def _event_tables(conn: sqlite3.Connection) -> list[str]:
+    tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+    out = []
+    for t in tables:
+        if t in _NOT_EVENTS or t.startswith("sqlite_"):
+            continue
+        cols = {r[1] for r in conn.execute(f'PRAGMA table_info("{t}")')}
+        if "timestamp" in cols:
+            out.append(t)
+    return out
+
+
+def gather_stats(db_path: Path, now: float | None = None, counts: bool = True) -> Stats:
+    """Read the panel's numbers from the DB (read-only; safe while the daemon writes)."""
+    from snoopy.collectors._sqlite_ro import connect_readonly
+    from snoopy.health import missing_helpers, run_statuses
+
+    now = time.time() if now is None else now
+    stats = Stats()
+    if not db_path.exists():
+        return stats
+    stats.db_bytes = sum(
+        p.stat().st_size for p in (db_path, Path(f"{db_path}-wal")) if p.exists()
+    )
+    try:
+        conn = connect_readonly(db_path, timeout=2.0)
+    except sqlite3.Error:
+        return stats
+    try:
+        statuses = run_statuses(conn, now)
+        if statuses:
+            stats.collectors_total = len(statuses)
+            stats.collectors_ok = sum(s.status == "ok" for s in statuses)
+        problems = [s.name for s in statuses if s.status != "ok"]
+        helpers = missing_helpers()
+        problems += [f"helper:{h}" for h in helpers]
+        stats.problems = tuple(problems)
+        stats.issue = describe_issue(
+            [(s.name, s.error) for s in statuses if s.status != "ok"], helpers,
+        )
+
+        if counts:
+            midnight = datetime.fromtimestamp(now).replace(
+                hour=0, minute=0, second=0, microsecond=0
+            ).timestamp()
+            total = 0
+            for t in _event_tables(conn):
+                total += conn.execute(
+                    f'SELECT COUNT(*) FROM "{t}" WHERE timestamp >= ? AND timestamp <= ?',
+                    (midnight, now + 300),
+                ).fetchone()[0]
+            stats.events_today = total
+    except sqlite3.Error:
+        pass
+    finally:
+        conn.close()
+    return stats
+
+
+def format_bytes(n: int) -> str:
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1000 or unit == "TB":
+            return f"{n:.0f} {unit}" if unit in ("B", "KB") else f"{n:.1f} {unit}"
+        n /= 1000  # decimal, like Finder
+    return f"{n:.1f} TB"
 
 
 def _is_running():
@@ -189,18 +169,12 @@ def _is_running():
         return False
 
 
-def _btn(title, x, y, w, h=30, color=None):
-    b = AppKit.NSButton.alloc().initWithFrame_(((x, y), (w, h)))
-    b.setTitle_(title)
-    b.setBezelStyle_(1)
-    b.setFont_(AppKit.NSFont.systemFontOfSize_weight_(12, 0.3))
-    if color:
-        b.setBezelColor_(color)
-        b.setContentTintColor_(AppKit.NSColor.whiteColor())
-    return b
+def _reduce_motion() -> bool:
+    ws = AppKit.NSWorkspace.sharedWorkspace()
+    return bool(ws.accessibilityDisplayShouldReduceMotion())
 
 
-# ── Panel & background ───────────────────────────────────────────────────
+# ── Views ────────────────────────────────────────────────────────────────
 
 
 class _Panel(AppKit.NSPanel):
@@ -239,7 +213,171 @@ class _RoundedVisualView(AppKit.NSVisualEffectView):
         return self
 
 
-# ── Main controller ──────────────────────────────────────────────────────
+# The app icon's aurora palette, used at low opacity in the panel.
+_AURORA_MINT = (0x9F, 0xF5, 0xD0)
+_AURORA_SKY = (0x7C, 0xCB, 0xFF)
+_AURORA_LILAC = (0xC4, 0xA8, 0xFF)
+_AURORA_PINK = (0xFF, 0xB3, 0xDA)
+
+
+def _cg(rgb, alpha):
+    r, g, b = (c / 255 for c in rgb)
+    return AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(r, g, b, alpha).CGColor()
+
+
+def _glow(frame, rgb, alpha):
+    """A soft radial colour glow layer."""
+    from Quartz import CAGradientLayer
+
+    layer = CAGradientLayer.layer()
+    layer.setType_("radial")
+    layer.setColors_([_cg(rgb, alpha), _cg(rgb, 0.0)])
+    layer.setStartPoint_((0.5, 0.5))
+    layer.setEndPoint_((1.0, 1.0))
+    layer.setFrame_(frame)
+    return layer
+
+
+class _AuroraGlow(AppKit.NSView):
+    """Muted aurora wash behind the panel content (not flipped: y from bottom)."""
+
+    def initWithFrame_(self, frame):
+        self = objc.super(_AuroraGlow, self).initWithFrame_(frame)
+        if self is None:
+            return None
+        self.setWantsLayer_(True)
+        self.setAutoresizingMask_(AppKit.NSViewWidthSizable | AppKit.NSViewMinYMargin)
+        w, h = frame[1]
+        for (cx, cy, r, rgb, a) in ((0.05, 0.95, 150, _AURORA_MINT, 0.16),
+                                    (0.95, 1.0, 140, _AURORA_LILAC, 0.16),
+                                    (0.75, 0.55, 120, _AURORA_PINK, 0.08),
+                                    (0.2, 0.45, 110, _AURORA_SKY, 0.07)):
+            self.layer().addSublayer_(
+                _glow(((cx * w - r, cy * h - r), (2 * r, 2 * r)), rgb, a))
+        return self
+
+    def hitTest_(self, _point):
+        return None
+
+
+class _Flipped(AppKit.NSView):
+    """Container laid out top-down."""
+
+    def isFlipped(self):
+        return True
+
+
+class _RowButton(AppKit.NSButton):
+    """Full-width menu-style row that highlights on hover."""
+
+    def initWithFrame_title_detail_(self, frame, title, detail):
+        self = objc.super(_RowButton, self).initWithFrame_(frame)
+        if self is None:
+            return None
+        self.setBordered_(False)
+        self.setTitle_("")
+        self.setWantsLayer_(True)
+        self.layer().setCornerRadius_(6.0)
+        w, h = frame[1]
+        left = _label(title, 13)
+        left.setFrame_(((8, (h - 17) / 2), (w - 70, 17)))
+        self.addSubview_(left)
+        if detail:
+            right = _label(detail, 12, secondary=True)
+            right.setAlignment_(AppKit.NSTextAlignmentRight)
+            right.setFrame_(((w - 68, (h - 16) / 2), (60, 16)))
+            self.addSubview_(right)
+        area = AppKit.NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
+            ((0, 0), (w, h)),
+            AppKit.NSTrackingMouseEnteredAndExited | AppKit.NSTrackingActiveAlways,
+            self,
+            None,
+        )
+        self.addTrackingArea_(area)
+        return self
+
+    def mouseEntered_(self, _event):
+        self.layer().setBackgroundColor_(
+            AppKit.NSColor.labelColor().colorWithAlphaComponent_(0.08).CGColor()
+        )
+
+    def mouseExited_(self, _event):
+        self.layer().setBackgroundColor_(None)
+
+
+class _IssueRow(_RowButton):
+    """Shown under the tiles only while something needs attention: a soft
+    aurora-tinted card rather than an alarm."""
+
+    def initWithFrame_(self, frame):
+        self = objc.super(_IssueRow, self).initWithFrame_title_detail_(frame, "", "")
+        if self is None:
+            return None
+        from Quartz import CAGradientLayer
+
+        w, h = frame[1]
+        for sub in list(self.subviews()):
+            sub.removeFromSuperview()
+        self.layer().setCornerRadius_(10.0)
+        tint = CAGradientLayer.layer()
+        tint.setFrame_(((0, 0), (w, h)))
+        tint.setCornerRadius_(10.0)
+        tint.setStartPoint_((0.0, 0.5))
+        tint.setEndPoint_((1.0, 0.5))
+        tint.setColors_([_cg(_AURORA_PINK, 0.22), _cg(_AURORA_LILAC, 0.16)])
+        tint.setBorderWidth_(0.5)
+        tint.setBorderColor_(_cg(_AURORA_PINK, 0.35))
+        self.layer().addSublayer_(tint)
+
+        self._title = _label("", 12, AppKit.NSFontWeightMedium)
+        self._title.setFrame_(((12, h / 2 - 17), (w - 70, 16)))  # button is flipped
+        self._detail = _label("", 11)
+        self._detail.setTextColor_(AppKit.NSColor.labelColor().colorWithAlphaComponent_(0.65))
+        self._detail.setLineBreakMode_(AppKit.NSLineBreakByTruncatingTail)
+        self._detail.setFrame_(((12, h / 2 + 1), (w - 70, 14)))
+        self._fix = _label("", 11, AppKit.NSFontWeightSemibold)
+        self._fix.setAlignment_(AppKit.NSTextAlignmentCenter)
+        self._fix.setFrame_(((w - 52, (h - 14) / 2 - 1), (40, 14)))
+        pill = AppKit.NSView.alloc().initWithFrame_(((w - 54, (h - 20) / 2), (44, 20)))
+        pill.setWantsLayer_(True)
+        pill.layer().setCornerRadius_(10.0)
+        pill.layer().setBackgroundColor_(
+            AppKit.NSColor.labelColor().colorWithAlphaComponent_(0.10).CGColor())
+        self.addSubview_(pill)
+        for v in (self._title, self._detail, self._fix):
+            self.addSubview_(v)
+        return self
+
+    def mouseEntered_(self, _event):
+        self.setAlphaValue_(0.85)
+
+    def mouseExited_(self, _event):
+        self.setAlphaValue_(1.0)
+
+    def setIssue_(self, issue):
+        title, detail, url = issue
+        self._title.setStringValue_(title)
+        self._detail.setStringValue_(detail)
+        self._fix.setStringValue_("Fix" if url else "Log")
+
+
+def _label(text, size, weight=0.0, secondary=False):
+    f = AppKit.NSTextField.labelWithString_(text)
+    f.setFont_(AppKit.NSFont.systemFontOfSize_weight_(size, weight))
+    f.setTextColor_(
+        AppKit.NSColor.secondaryLabelColor() if secondary else AppKit.NSColor.labelColor()
+    )
+    f.setLineBreakMode_(AppKit.NSLineBreakByTruncatingTail)
+    return f
+
+
+def _separator(y):
+    sep = AppKit.NSBox.alloc().initWithFrame_(((_PAD, y), (_W - 2 * _PAD, 1)))
+    sep.setBoxType_(AppKit.NSBoxSeparator)
+    return sep
+
+
+# ── Controller ───────────────────────────────────────────────────────────
 
 
 class StatusBarController(NSObject):
@@ -248,171 +386,263 @@ class StatusBarController(NSObject):
         if self is None:
             return None
 
-        # Status bar item
+        self._running = _is_running()
+        self._training_active = False
+        self._stats = Stats()
+        self._problems: tuple[str, ...] = ()
+        self._state = None
+        self._state_from = None
+        self._state_t0 = time.monotonic()
+        self._peek_until = time.monotonic() + cat_icon.PEEK_DURATION if self._running else 0.0
+        self._wake_until = 0.0
+        self._icon_key = None
+        self._panel_key = None
+
         self._item = AppKit.NSStatusBar.systemStatusBar().statusItemWithLength_(
             AppKit.NSVariableStatusItemLength
         )
         btn = self._item.button()
-        btn.setImage_(self._make_icon(_compose_frame()))
         btn.setTarget_(self)
         btn.setAction_("toggle:")
 
-        # Floating panel
-        self._panel = _Panel.alloc().initWithRect_(((0, 0), (_W, _H)))
-        bg = _RoundedVisualView.alloc().initWithFrame_(((0, 0), (_W, _H)))
-        self._panel.setContentView_(bg)
-        self._content = bg
+        self._build_panel()
 
-        self._build_ui()
-        self._tick = 0
-        self._running = _is_running()
-        self._training_active = False
-
-        # Dismiss on focus loss
         NSNotificationCenter.defaultCenter().addObserver_selector_name_object_(
             self, "panelLostFocus:", AppKit.NSWindowDidResignKeyNotification, self._panel
         )
-
-        # Animation timer (0.3s per tick)
         NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
-            0.3, self, "animate:", None, True
+            1.0 / _FPS, self, "animate:", None, True
         )
-
-        # Daemon status check (every 5s)
         NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
             5.0, self, "checkDaemon:", None, True
         )
-
-        self._update_buttons()
-        self._animate()
-
-        # Start training schedule (12h interval) — delayed to avoid import fork
+        NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+            _ALERT_INTERVAL, self, "checkProblems:", None, True
+        )
         NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
             2.0, self, "startTrainingSchedule:", None, False
         )
-
+        self._refresh_stats_async(counts=False)
+        self._animate()
         return self
 
-    def _build_ui(self):
-        v = self._content
-        y = _H
+    # ── Layout ──────────────────────────────────────────────────────────
 
-        # Sprite (22*4=88 x 12*4=48)
-        y -= 18
-        sw = len(IDLE[0]) * _PX
-        sh = len(IDLE) * _PX
-        self._sprite = _SpriteView.alloc().initWithFrame_((((_W - sw) / 2, y - sh), (sw, sh)))
-        v.addSubview_(self._sprite)
-        y -= sh
+    def _build_panel(self):
+        h = _PANEL_H
+        self._panel_h = h
+        self._panel = _Panel.alloc().initWithRect_(((0, 0), (_W, h)))
+        bg = _RoundedVisualView.alloc().initWithFrame_(((0, 0), (_W, h)))
+        self._panel.setContentView_(bg)
+        bg.addSubview_(_AuroraGlow.alloc().initWithFrame_(((0, 0), (_W, h))))
+        v = _Flipped.alloc().initWithFrame_(((0, 0), (_W, h)))
+        bg.addSubview_(v)
 
-        # Buttons (centered)
-        y -= 16
-        bw = 82
-        gap = 8
-        x0 = (_W - (bw * 2 + gap)) / 2
+        # Header: cat, name + status, recording switch.
+        self._cat_view = AppKit.NSImageView.alloc().initWithFrame_(((_PAD, 12), (40, 40)))
+        v.addSubview_(self._cat_view)
+        title = _label("Snoopy", 13, AppKit.NSFontWeightSemibold)
+        title.setFrame_(((64, 14), (130, 17)))
+        v.addSubview_(title)
+        self._status = _label("", 11, secondary=True)
+        self._status.setFrame_(((64, 32), (130, 15)))
+        v.addSubview_(self._status)
+        self._switch = AppKit.NSSwitch.alloc().initWithFrame_(((_W - _PAD - 40, 21), (40, 22)))
+        self._switch.setTarget_(self)
+        self._switch.setAction_("onToggleDaemon:")
+        v.addSubview_(self._switch)
 
-        self._toggle_btn = _btn("Start", x0, y - 30, bw, color=AppKit.NSColor.systemGreenColor())
-        self._toggle_btn.setTarget_(self)
-        self._toggle_btn.setAction_("onToggleDaemon:")
-        v.addSubview_(self._toggle_btn)
+        # Today's stats: three tiles.
+        gap, top, th = 6, 64, 46
+        tw = (_W - 2 * _PAD - 2 * gap) / 3
+        self._tiles = []
+        for i, caption in enumerate(("events today", "healthy", "on disk")):
+            tile = AppKit.NSView.alloc().initWithFrame_(((_PAD + i * (tw + gap), top), (tw, th)))
+            tile.setWantsLayer_(True)
+            tile.layer().setCornerRadius_(8.0)
+            tile.layer().setBackgroundColor_(
+                AppKit.NSColor.labelColor().colorWithAlphaComponent_(0.06).CGColor()
+            )
+            # Centred in both directions; the tile's own layer is not flipped.
+            value = _label("–", 13, AppKit.NSFontWeightMedium)
+            value.setAlignment_(AppKit.NSTextAlignmentCenter)
+            value.setFrame_(((4, th / 2 + 1), (tw - 8, 17)))
+            cap = _label(caption, 10, secondary=True)
+            cap.setAlignment_(AppKit.NSTextAlignmentCenter)
+            cap.setLineBreakMode_(AppKit.NSLineBreakByClipping)
+            cap.setFrame_(((4, th / 2 - 15), (tw - 8, 14)))
+            tile.addSubview_(value)
+            tile.addSubview_(cap)
+            v.addSubview_(tile)
+            self._tiles.append(value)
 
-        q = _btn("Quit", x0 + bw + gap, y - 30, bw)
-        q.setTarget_(self)
-        q.setAction_("onQuit:")
-        v.addSubview_(q)
-        y -= 30
+        # Issue row (hidden unless something needs attention); views below
+        # it slide down by _ISSUE_H when it shows.
+        self._issue_row = _IssueRow.alloc().initWithFrame_(
+            ((_PAD, 116), (_W - 2 * _PAD, _ISSUE_H - 6)))
+        self._issue_row.setTarget_(self)
+        self._issue_row.setAction_("onFixIssue:")
+        self._issue_row.setHidden_(True)
+        v.addSubview_(self._issue_row)
 
-        # ── Training section ────────────────────────────────────────
-        y -= 12
+        v.addSubview_(_separator(120))
 
-        # Separator line
-        sep = AppKit.NSBox.alloc().initWithFrame_(((16, y - 1), (_W - 32, 1)))
-        sep.setBoxType_(AppKit.NSBoxSeparator)
-        v.addSubview_(sep)
-        y -= 5
 
-        # Status text (monospace, small)
-        y -= 18
-        self._train_status = AppKit.NSTextField.labelWithString_("--")
-        self._train_status.setFrame_(((10, y), (_W - 20, 14)))
-        self._train_status.setAlignment_(AppKit.NSTextAlignmentCenter)
-        self._train_status.setFont_(AppKit.NSFont.monospacedSystemFontOfSize_weight_(9, 0.0))
-        self._train_status.setTextColor_(AppKit.NSColor.secondaryLabelColor())
-        v.addSubview_(self._train_status)
-
-        # "Train Now" button
-        y -= 34
-        tw = 100
-        self._train_btn = _btn(
-            "Train Now", (_W - tw) / 2, y, tw, color=AppKit.NSColor.systemBlueColor()
+        rw = _W - 2 * _PAD
+        journal = _RowButton.alloc().initWithFrame_title_detail_(
+            ((_PAD, 128), (rw, 24)), "Open journal", ""
         )
-        self._train_btn.setTarget_(self)
-        self._train_btn.setAction_("onTrainNow:")
-        v.addSubview_(self._train_btn)
+        journal.setTarget_(self)
+        journal.setAction_("onOpenJournal:")
+        v.addSubview_(journal)
+        quit_row = _RowButton.alloc().initWithFrame_title_detail_(
+            ((_PAD, 154), (rw, 24)), "Quit Snoopy", "⌘Q"
+        )
+        quit_row.setTarget_(self)
+        quit_row.setAction_("onQuit:")
+        quit_row.setKeyEquivalent_("q")
+        quit_row.setKeyEquivalentModifierMask_(AppKit.NSEventModifierFlagCommand)
+        v.addSubview_(quit_row)
 
-    @staticmethod
-    def _make_icon(grid, row_colors=None):
-        img = _grid_to_image(grid, px=3, row_colors=row_colors)
-        img.setSize_((33, 18))
-        return img
+        self._content, self._panel_bg = v, bg
+        self._base_frames = [(sub, sub.frame()) for sub in v.subviews()]
+        self._issue_shown = False
 
-    @objc.typedSelector(b"v@:@")
-    def startTrainingSchedule_(self, _timer):
-        threading.Thread(target=self._start_training_schedule_bg, daemon=True).start()
+    def _layout_issue(self, issue):
+        """Show/hide the issue row, sliding the rest of the panel to fit."""
+        show = issue is not None
+        if show:
+            self._issue_row.setIssue_(issue)
+        if show == self._issue_shown:
+            return
+        self._issue_shown = show
+        self._issue_row.setHidden_(not show)
+        dy = _ISSUE_H if show else 0
+        for sub, ((x, y), size) in self._base_frames:
+            if sub is not self._issue_row and y >= 116:
+                sub.setFrame_(((x, y + dy), size))
+        self._panel_h = _PANEL_H + dy
+        for view in (self._panel_bg, self._content):
+            view.setFrameSize_((_W, self._panel_h))
 
-    @staticmethod
-    def _start_training_schedule_bg():
-        from linus.sync import start_schedule
+    # ── State and animation ─────────────────────────────────────────────
 
-        start_schedule()
+    def _current_state(self):
+        if not self._running:
+            return cat_icon.SLEEP
+        if self._training_active:
+            return cat_icon.THINK
+        if self._problems:
+            return cat_icon.ALERT
+        if time.monotonic() < self._peek_until:
+            return cat_icon.PEEK
+        if time.monotonic() < self._wake_until:
+            return cat_icon.WAKE
+        return cat_icon.IDLE
 
     def _animate(self):
-        self._tick += 1
-        t = self._tick
+        state = self._current_state()
+        now = time.monotonic()
+        if state != self._state:
+            self._state_from = self._state
+            # Settling from the pop-up or wake-up into idle continues the same motion.
+            if not (self._state in (cat_icon.PEEK, cat_icon.WAKE) and state == cat_icon.IDLE):
+                self._state_t0 = now
+            self._state = state
+        t = now - self._state_t0
+        if state == cat_icon.IDLE and self._state_from == cat_icon.PEEK:
+            t = max(0.0, t - 1.0)  # pose(PEEK) hands over to idle at t=1
+        elif state == cat_icon.IDLE and self._state_from == cat_icon.WAKE:
+            t = max(0.0, t - cat_icon.WAKE_DURATION)
+        p = cat_icon.pose(state, t, reduce_motion=_reduce_motion())
 
+        key = p.key()
+        if key != self._icon_key:
+            self._icon_key = key
+            self._item.button().setImage_(cat_icon.render(p, mono=True, height=18))
+        if self._panel.isVisible() and key != self._panel_key:
+            self._panel_key = key
+            self._cat_view.setImage_(cat_icon.render(p, mono=False, height=40))
+
+    # ── Panel content ───────────────────────────────────────────────────
+
+    def _update_header(self):
+        self._switch.setState_(
+            AppKit.NSControlStateValueOn if self._running else AppKit.NSControlStateValueOff
+        )
+        s = self._stats
         if not self._running:
-            # Sleeping: eyes closed, still, occasional ear twitch (dreaming)
-            ear_t = t % 30
-            ear = "left_down" if ear_t == 10 else "right_down" if ear_t == 20 else "both"
-            grid = _compose_frame(eyes="closed", ear=ear)
+            text = "Paused"
+        elif self._problems:
+            n = len(self._problems)
+            text = f"Recording · {n} issue{'s' if n > 1 else ''}"
         else:
-            tail = _TAIL_CYCLE[t % 4]
-            look_t = t % 20
-            look = "right" if look_t in (8, 9) else "left" if look_t in (16, 17) else "center"
-            eyes = "closed" if t % 12 == 0 else "open"
-            ear_t = t % 30
-            ear = "left_down" if ear_t == 10 else "right_down" if ear_t == 20 else "both"
-            grid = _compose_frame(tail=tail, look=look, eyes=eyes, ear=ear)
+            text = "Recording"
+        self._status.setStringValue_(text)
+        self._layout_issue(s.issue if self._running and self._problems else None)
 
-        row_colors = _rainbow_colors(self._tick, 12) if self._training_active else None
-        self._item.button().setImage_(self._make_icon(grid, row_colors))
+        events, healthy, stored = self._tiles
+        events.setStringValue_("–" if s.events_today is None else f"{s.events_today:,}")
+        healthy.setStringValue_(
+            "–" if s.collectors_total is None else f"{s.collectors_ok}/{s.collectors_total}"
+        )
+        stored.setStringValue_("–" if s.db_bytes is None else format_bytes(s.db_bytes))
 
+    def _refresh_stats_async(self, counts=True):
+        def work():
+            stats = gather_stats(_db_path(), counts=counts)
+            self.performSelectorOnMainThread_withObject_waitUntilDone_(
+                "statsReady:", stats, False
+            )
+
+        threading.Thread(target=work, daemon=True).start()
+
+    @objc.typedSelector(b"v@:@")
+    def statsReady_(self, stats):
+        if stats.events_today is None:
+            stats.events_today = self._stats.events_today
+        self._stats = stats
+        self._problems = stats.problems if self._running else ()
         if self._panel.isVisible():
-            self._sprite.setRowColors_(row_colors)
-            self._sprite.setGrid_(grid)
+            self._update_header()
+            self._place_panel()
 
-    def _update_buttons(self):
-        if self._running:
-            self._toggle_btn.setTitle_("Stop")
-            self._toggle_btn.setBezelColor_(AppKit.NSColor.systemOrangeColor())
-        else:
-            self._toggle_btn.setTitle_("Start")
-            self._toggle_btn.setBezelColor_(AppKit.NSColor.systemGreenColor())
+    def _update_training_ui(self):
+        # Training has no panel UI for now; the cat still thinks while it runs.
+        from linus.sync import is_training
+
+        self._training_active = is_training()
+
+    # ── Show / hide ─────────────────────────────────────────────────────
 
     def _show(self):
         self._running = _is_running()
-        self._update_buttons()
         self._update_training_ui()
+        self._update_header()
+        self._refresh_stats_async()
+        self._panel_key = None
         self._animate()
-        btn_rect = self._item.button().window().frame()
-        mid_x = btn_rect.origin.x + btn_rect.size.width / 2
-        x = mid_x - _W / 2
-        y = btn_rect.origin.y - _H - 4
-        self._panel.setFrame_display_(((x, y), (_W, _H)), True)
+        self._place_panel()
         self._panel.makeKeyAndOrderFront_(None)
+        self._last_stats = time.monotonic()
+
+    def _place_panel(self):
+        # Like the system menu bar panels (Bluetooth, Wi-Fi): the panel's
+        # top-left corner sits under the icon's left edge, kept on screen.
+        win = self._item.button().window()
+        btn_rect = win.frame()
+        x = btn_rect.origin.x
+        screen = win.screen() or AppKit.NSScreen.mainScreen()
+        if screen is not None:
+            right = screen.visibleFrame().origin.x + screen.visibleFrame().size.width
+            x = min(x, right - _W - 6)
+        y = btn_rect.origin.y - self._panel_h - 4
+        self._panel.setFrame_display_(((x, y), (_W, self._panel_h)), True)
 
     def _hide(self):
         self._panel.orderOut_(None)
+
+    # ── Actions and timers ──────────────────────────────────────────────
 
     @objc.typedSelector(b"v@:@")
     def toggle_(self, _sender):
@@ -431,120 +661,82 @@ class StatusBarController(NSObject):
 
     @objc.typedSelector(b"v@:@")
     def checkDaemon_(self, _timer):
+        was = self._running
         self._running = _is_running()
+        if self._running and not was:
+            # Waking from paused: the cat is already on screen, so it just
+            # opens its eyes (no pop-up; that is only for app launch).
+            self._wake_until = time.monotonic() + cat_icon.WAKE_DURATION
+            self._refresh_stats_async(counts=False)
+        if not self._running:
+            self._problems = ()
         if self._panel.isVisible():
-            self._update_buttons()
             self._update_training_ui()
+            self._update_header()
+            if time.monotonic() - getattr(self, "_last_stats", 0) >= _STATS_INTERVAL:
+                self._last_stats = time.monotonic()
+                self._refresh_stats_async()
 
     @objc.typedSelector(b"v@:@")
-    def onToggleDaemon_(self, _sender):
-        self._running = not self._running
-        self._update_buttons()
-        self._animate()
-        threading.Thread(target=self._toggle_daemon_bg, daemon=True).start()
-
-    def _toggle_daemon_bg(self):
+    def checkProblems_(self, _timer):
         if self._running:
+            self._refresh_stats_async(counts=False)
+
+    @objc.typedSelector(b"v@:@")
+    def onToggleDaemon_(self, sender):
+        self._running = sender.state() == AppKit.NSControlStateValueOn
+        if self._running:
+            self._wake_until = time.monotonic() + cat_icon.WAKE_DURATION
+        else:
+            self._problems = ()
+        self._update_header()
+        self._animate()
+        threading.Thread(target=self._toggle_daemon_bg, args=(self._running,), daemon=True).start()
+
+    @staticmethod
+    def _toggle_daemon_bg(start):
+        if start:
             if _PLIST_DST.exists():
                 subprocess.run(["launchctl", "load", "-w", str(_PLIST_DST)], capture_output=True)
         else:
             subprocess.run(["launchctl", "unload", str(_PLIST_DST)], capture_output=True)
 
     @objc.typedSelector(b"v@:@")
-    def onTrainNow_(self, _sender):
-        from linus.sync import trigger_train
-
-        started = trigger_train()
-        if started:
-            self._train_btn.setEnabled_(False)
-            self._train_btn.setTitle_("Training...")
-            self._train_status.setStringValue_("Starting...")
-        # If already running, button is already disabled
-
-    def _update_training_ui(self):
-        from linus.sync import STATE_PATH, is_training
-
-        training = is_training()
-        self._training_active = training
-        self._train_btn.setEnabled_(not training)
-        if training:
-            self._train_btn.setTitle_("Training...")
+    def onFixIssue_(self, _sender):
+        issue = self._stats.issue
+        url = issue[2] if issue else ""
+        if url:
+            AppKit.NSWorkspace.sharedWorkspace().openURL_(AppKit.NSURL.URLWithString_(url))
         else:
-            self._train_btn.setTitle_("Train Now")
+            import snoopy.config as config
+            AppKit.NSWorkspace.sharedWorkspace().openURL_(
+                AppKit.NSURL.fileURLWithPath_(str(config.LOG_PATH)))
+        self._hide()
 
-        if not STATE_PATH.exists():
-            self._train_status.setStringValue_(f"{_USER_NAME} has not been cloned yet.")
-            return
+    def onOpenJournal_(self, _sender):
+        import snoopy.config as config
 
-        try:
-            state = __import__("json").loads(STATE_PATH.read_text())
-        except (ValueError, OSError):
-            return
+        folder = config.DATA_DIR / "journal"
+        entries = sorted(folder.glob("*.md")) if folder.exists() else []
+        target = entries[-1] if entries else folder
+        if not target.exists():
+            target.mkdir(parents=True, exist_ok=True)
+        AppKit.NSWorkspace.sharedWorkspace().openURL_(AppKit.NSURL.fileURLWithPath_(str(target)))
+        self._hide()
 
-        status = state.get("status", "idle")
-        if status != "idle":
-            self._train_status.setStringValue_(status.replace("_", " ").title() + "...")
-            return
-
-        eval_metrics = state.get("last_eval_metrics")
-        if eval_metrics and "score" in eval_metrics:
-            score = eval_metrics["score"]
-
-            base = f"Cloning {_USER_NAME}: {score:.0%}"
-            delta = self._weekly_delta(score)
-            if delta is not None:
-                sign = "+" if delta >= 0 else ""
-                base += f" ({sign}{delta:.0%})"
-
-            self._train_status.setStringValue_(base)
-            return
-
-        parts = []
-        err = state.get("last_error")
-        if parts:
-            self._train_status.setStringValue_(" | ".join(parts))
-        elif err == "eval_below_threshold":
-            self._train_status.setStringValue_("Score too low, retrying...")
-        elif err:
-            self._train_status.setStringValue_(err.replace("_", " ").title())
-        else:
-            self._train_status.setStringValue_(f"{_USER_NAME} has not been cloned yet.")
+    @objc.typedSelector(b"v@:@")
+    def startTrainingSchedule_(self, _timer):
+        threading.Thread(target=self._start_training_schedule_bg, daemon=True).start()
 
     @staticmethod
-    def _format_ago(ts):
-        delta = time.time() - ts
-        if delta < 60:
-            return "just now"
-        if delta < 3600:
-            return f"{int(delta / 60)}m ago"
-        if delta < 86400:
-            return f"{int(delta / 3600)}h ago"
-        return f"{int(delta / 86400)}d ago"
+    def _start_training_schedule_bg():
+        import snoopy.config as config
 
-    @staticmethod
-    def _weekly_delta(current_score):
-        """Return score - avg(scores from past 7 days), or None."""
-        from linus.sync import HISTORY_PATH
+        if not config.LINUS_AUTO_TRAIN:
+            return
+        from linus.sync import start_schedule
 
-        if not HISTORY_PATH.exists():
-            return None
-        now = time.time()
-        cutoff = now - 7 * 86400
-        scores = []
-        for line in HISTORY_PATH.read_text().splitlines():
-            if not line.strip():
-                continue
-            try:
-                rec = __import__("json").loads(line)
-            except ValueError:
-                continue
-            if rec.get("ts", 0) >= cutoff:
-                s = (rec.get("eval") or {}).get("score")
-                if s is not None:
-                    scores.append(s)
-        if not scores:
-            return None
-        return current_score - sum(scores) / len(scores)
+        start_schedule()
 
     @objc.typedSelector(b"v@:@")
     def onQuit_(self, _sender):
@@ -564,12 +756,12 @@ def main():
     # Single-instance guard
     _PIDFILE.parent.mkdir(parents=True, exist_ok=True)
     if _PIDFILE.exists():
-        old_pid = int(_PIDFILE.read_text().strip())
         try:
+            old_pid = int(_PIDFILE.read_text().strip())
             os.kill(old_pid, 0)  # check if alive
             os.kill(old_pid, 9)  # kill it
             time.sleep(0.5)
-        except (ProcessLookupError, ValueError):
+        except (ProcessLookupError, ValueError, PermissionError):
             pass
     _PIDFILE.write_text(str(os.getpid()))
 
