@@ -32,6 +32,7 @@ from snoopy.collectors.notes import NotesCollector
 from snoopy.collectors.notifications import NotificationCollector
 from snoopy.collectors.pagecontent import PageContentCollector
 from snoopy.collectors.reminders import RemindersCollector
+from snoopy.collectors.screen import ScreenCollector
 from snoopy.collectors.shell import ShellCollector
 from snoopy.collectors.slack import SlackCollector
 from snoopy.collectors.system import SystemCollector
@@ -46,6 +47,7 @@ from snoopy.config import (
     HEALTH_HEARTBEAT_INTERVAL,
     LOG_PATH,
     PID_PATH,
+    SCREEN_ENABLED,
 )
 from snoopy.db import Database
 from snoopy.health import run_checks
@@ -77,6 +79,7 @@ ALL_COLLECTORS = [
     WhatsAppCollector,
     PageContentCollector,
     DockCollector,
+    ScreenCollector,
 ]
 
 
@@ -193,6 +196,8 @@ class Daemon:
     def _start_collectors(self) -> None:
         assert self.buffer is not None
         for cls in ALL_COLLECTORS:
+            if cls is ScreenCollector and not SCREEN_ENABLED:
+                continue
             collector = cls(self.buffer, self.db)
             self.collectors.append(collector)
             collector.start()
