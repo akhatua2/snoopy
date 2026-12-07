@@ -16,10 +16,12 @@ Timing strategy:
 - On focus-out: one final scrape to catch last-second activity.
 """
 
+import hashlib
 import json
 import logging
 import subprocess
 import time
+from collections import OrderedDict
 from urllib.parse import urlparse
 
 from AppKit import NSWorkspace
@@ -32,6 +34,10 @@ log = logging.getLogger(__name__)
 
 _CHROME_BUNDLE = "com.google.Chrome"
 _REFETCH_S = 10
+_MIN_EMIT_GAP_S = 60       # same URL, small change: store at most once a minute
+_MIN_NEW_FRACTION = 0.2    # ...unless >=20% of lines are new
+_RECENT_KEEP = 500         # snapshot hashes remembered across URLs
+_MAX_CONTENT_BYTES = 256 * 1024
 
 
 def _chrome_is_frontmost() -> bool:
@@ -74,15 +80,23 @@ class PageContentCollector(BaseCollector):
     interval = config.PAGECONTENT_INTERVAL
 
     def setup(self) -> None:
-        self._last_snapshot_key: str | None = None
         self._was_frontmost: bool = False
         self._last_fetch_ts: float = 0
         self._last_was_deep: bool = False
+        # Recently stored snapshot hashes (any URL), so A -> B -> A doesn't
+        # store A twice. The old check only compared with the previous one.
+        self._recent: OrderedDict[str, None] = OrderedDict()
+        # Last stored snapshot for the current URL, and the newest scrape we
+        # held back because it only changed a little (flushed on URL change,
+        # focus-out, or once _MIN_EMIT_GAP_S has passed).
+        self._last_url: str | None = None
+        self._last_lines: set[str] = set()
+        self._last_emit_ts: float = 0
+        self._pending: dict | None = None
 
-    def _emit(self, data: dict) -> None:
+    def _emit(self, data: dict, force: bool = False) -> None:
         content = data.get("content", [])
         url = data.get("url", "")
-        title = data.get("title", "")
 
         if not content and not url:
             return
@@ -91,12 +105,56 @@ class PageContentCollector(BaseCollector):
         if url.startswith("chrome://"):
             return
 
-        key = json.dumps({"u": url, "c": content}, sort_keys=True)
-        if key == self._last_snapshot_key:
-            return
-        self._last_snapshot_key = key
+        if url != self._last_url:
+            self._flush_pending()
+        elif not force:
+            # Same page: chats and feeds grow a few lines per scrape, and each
+            # scrape re-stored the whole page (~91% of stored text in the last
+            # 30 days was redundant). Store small deltas at most once a minute.
+            lines = [str(x) for x in content]
+            new = sum(1 for x in lines if x not in self._last_lines)
+            if new < max(3, _MIN_NEW_FRACTION * len(lines)) and \
+                    time.time() - self._last_emit_ts < _MIN_EMIT_GAP_S:
+                self._pending = data
+                return
+        self._store(data)
 
-        domain = _extract_domain(url)
+    def _flush_pending(self) -> None:
+        if self._pending is not None:
+            pending, self._pending = self._pending, None
+            self._store(pending)
+
+    def _store(self, data: dict) -> None:
+        self._pending = None
+        content = data.get("content", [])
+        url = data.get("url", "")
+        title = data.get("title", "")
+
+        key = hashlib.sha1(
+            json.dumps({"u": url, "c": content}, sort_keys=True).encode()
+        ).hexdigest()
+        if key in self._recent:
+            self._recent.move_to_end(key)
+            return
+        self._recent[key] = None
+        if len(self._recent) > _RECENT_KEEP:
+            self._recent.popitem(last=False)
+
+        self._last_url = url
+        self._last_lines = {str(x) for x in content}
+        self._last_emit_ts = time.time()
+
+        # Cap pathological pages (one row was 137 MB); keep the first lines.
+        encoded = json.dumps(content)
+        if len(encoded) > _MAX_CONTENT_BYTES:
+            kept, size = [], 2
+            for line in content:
+                size += len(json.dumps(line)) + 2
+                if size > _MAX_CONTENT_BYTES:
+                    break
+                kept.append(line)
+            kept.append(f"[truncated: {len(content) - len(kept)} more lines]")
+            encoded = json.dumps(kept)
 
         self.buffer.push(Event(
             table="page_content_events",
@@ -106,9 +164,9 @@ class PageContentCollector(BaseCollector):
             values=(
                 time.time(),
                 url,
-                domain,
+                _extract_domain(url),
                 title,
-                json.dumps(content),
+                encoded,
             ),
         ))
 
@@ -120,7 +178,8 @@ class PageContentCollector(BaseCollector):
                 self._was_frontmost = False
                 data = _fetch_page_content()
                 if data and "error" not in data:
-                    self._emit(data)
+                    self._emit(data, force=True)
+                self._flush_pending()
             return
 
         now = time.time()

@@ -64,21 +64,27 @@ class FilesystemCollector(BaseCollector):
 
         def callback(stream_ref, client_info, num_events, event_paths, event_flags, event_ids):
             now = time.time()
+            # Bound the debounce map (it grew forever).
+            if len(self._last_events) > 5000:
+                cutoff = now - 60
+                self._last_events = {
+                    k: t for k, t in self._last_events.items() if t > cutoff
+                }
             for i in range(num_events):
                 path = event_paths[i]
-                # Debounce: skip if we saw this path recently
-                last_seen = self._last_events.get(path, 0)
-                if now - last_seen < config.FS_DEBOUNCE_SECONDS:
-                    continue
-                self._last_events[path] = now
-
                 path_str = (
                     path.decode("utf-8", errors="replace")
                     if isinstance(path, bytes) else str(path)
                 )
-
+                # Exclude before debouncing so excluded paths don't fill the map
                 if any(pat in path_str for pat in config.FS_EXCLUDED_PATTERNS):
                     continue
+
+                # Debounce: skip if we saw this path recently
+                last_seen = self._last_events.get(path_str, 0)
+                if now - last_seen < config.FS_DEBOUNCE_SECONDS:
+                    continue
+                self._last_events[path_str] = now
 
                 flags = event_flags[i]
                 event_type = self._classify_flags(flags)
@@ -118,12 +124,16 @@ class FilesystemCollector(BaseCollector):
     @staticmethod
     def _classify_flags(flags: int) -> str:
         """Map FSEvent flags to a human-readable event type."""
-        if flags & FSEvents.kFSEventStreamEventFlagItemCreated:
-            return "created"
+        # Flags accumulate over a file's life (created+modified+removed), so
+        # check the terminal states first: a deleted file was reported as
+        # "created".
         if flags & FSEvents.kFSEventStreamEventFlagItemRemoved:
             return "removed"
         if flags & FSEvents.kFSEventStreamEventFlagItemRenamed:
             return "renamed"
+        if flags & FSEvents.kFSEventStreamEventFlagItemCreated and \
+                not flags & FSEvents.kFSEventStreamEventFlagItemModified:
+            return "created"
         if flags & FSEvents.kFSEventStreamEventFlagItemModified:
             return "modified"
         return "unknown"

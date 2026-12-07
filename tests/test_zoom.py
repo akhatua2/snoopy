@@ -221,3 +221,14 @@ class TestZoomCollector:
         assert buf.push.call_count == 1
         event = buf.push.call_args[0][0]
         assert event.values[1] == "participants"
+
+
+class TestRenamedZoomProcess:
+    def test_meeting_detected_when_owner_named_zoom(self):
+        """Zoom renamed its process from "zoom.us" to "Zoom" (Nov 2026)."""
+        windows = [_quartz_window("Zoom", "Zoom Meeting", layer=0, width=1600, height=900)]
+        with patch("snoopy.collectors.zoom.Quartz") as mock_q:
+            mock_q.CGWindowListCopyWindowInfo.return_value = windows
+            mock_q.kCGWindowListOptionAll = 0
+            mock_q.kCGNullWindowID = 0
+            assert _get_zoom_windows()["in_meeting"] is True

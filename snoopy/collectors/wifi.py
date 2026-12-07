@@ -33,6 +33,15 @@ class WifiCollector(BaseCollector):
 
         ssid = iface.ssid() or ""
         bssid = iface.bssid() or ""
+        if not ssid and iface.rssiValue() != 0:
+            # Connected, but macOS redacts the SSID without Location Services
+            # authorization. Every row ever written was blank; write nothing
+            # rather than junk until a location-authorized helper exists.
+            if not getattr(self, "_redacted_warned", False):
+                log.warning("[%s] SSID redacted (no Location permission) — not recording",
+                            self.name)
+                self._redacted_warned = True
+            return
 
         if ssid == self._last_ssid:
             return

@@ -15,7 +15,10 @@ from snoopy.collectors.base import BaseCollector
 
 log = logging.getLogger(__name__)
 
-_BATT_RE = re.compile(r"(\d+)%;\s*(charging|discharging|charged|finishing charge)")
+# "AC attached; not charging" is the optimized-charging hold (was unparsed).
+_BATT_RE = re.compile(
+    r"(\d+)%;\s*(charging|discharging|charged|finishing charge|AC attached; not charging)"
+)
 
 
 def _parse_pmset(output: str) -> tuple[int, bool, str] | None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import abc
+import json
 import logging
 import threading
 import time
@@ -76,11 +77,57 @@ class BaseCollector(abc.ABC):
     def set_watermark(self, value: str) -> None:
         self.db.set_watermark(self.name, value, time.time())
 
+    # ── run status (read by `snoopy health`) ────────────────────────────
+    # Without this, a collector that throws every cycle looked identical to
+    # one with nothing to collect; several broke silently for weeks.
+    RUN_STATUS_PREFIX = "run:"
+    _RUN_STATUS_PERSIST_S = 300
+
+    def _record_run(self, ok: bool, error: str = "") -> None:
+        now = time.time()
+        st = getattr(self, "_run_status", None)
+        if st is None:
+            st = self._run_status = {
+                "last_ok": None, "last_error": None, "error": "",
+                "errors_since_ok": 0, "_saved": 0.0, "_saved_ok": None,
+            }
+        if ok:
+            st["last_ok"] = now
+            st["errors_since_ok"] = 0
+        else:
+            st["last_error"] = now
+            st["error"] = error[:300]
+            st["errors_since_ok"] += 1
+        # Persist on ok<->error transitions, otherwise at most every 5 min.
+        if st["_saved_ok"] is not ok or now - st["_saved"] > self._RUN_STATUS_PERSIST_S:
+            st["_saved"], st["_saved_ok"] = now, ok
+            public = {k: v for k, v in st.items() if not k.startswith("_")}
+            public["interval"] = self.interval
+            try:
+                self.db.set_watermark(
+                    self.RUN_STATUS_PREFIX + self.name, json.dumps(public), now
+                )
+            except Exception:
+                log.debug("[%s] could not persist run status", self.name, exc_info=True)
+
+    def soft_error(self, message: str) -> None:
+        """Report a failure the collector handled itself (e.g. a source DB read
+        that will be retried). Marks this cycle as failed in the run status
+        instead of letting it disappear into a debug log."""
+        self._cycle_error = message
+        log.warning("[%s] %s", self.name, message)
+
     # ── internal ────────────────────────────────────────────────────────
     def _run_loop(self) -> None:
         while not self._stop_event.is_set():
+            self._cycle_error: str | None = None
             try:
                 self.collect()
-            except Exception:
+                if self._cycle_error:
+                    self._record_run(False, self._cycle_error)
+                else:
+                    self._record_run(True)
+            except Exception as e:
                 log.exception("[%s] collection error", self.name)
+                self._record_run(False, f"{type(e).__name__}: {e}")
             self._stop_event.wait(timeout=self.interval)

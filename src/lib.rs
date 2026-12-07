@@ -51,7 +51,9 @@ fn lsof_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"^(\S+)\s+\d+\s+\S+\s+\S+\s+IPv[46]\s+\S+\s+\S+\s+TCP\s+\S+->(\d+\.\d+\.\d+\.\d+):(\d+)\s+\(ESTABLISHED\)"
+            // IPv4 `1.2.3.4:443` or bracketed IPv6 `[2607:f8b0::1]:443`.
+            // IPv6 used to be dropped (71 of 75 live connections on Dec 7).
+            r"^(\S+)\s+\d+\s+\S+\s+\S+\s+IPv[46]\s+\S+\s+\S+\s+TCP\s+\S+->(\d+\.\d+\.\d+\.\d+|\[[0-9A-Fa-f:.%\w]+\]):(\d+)\s+\(ESTABLISHED\)"
         ).unwrap()
     })
 }
@@ -65,7 +67,7 @@ fn parse_lsof_output<'py>(py: Python<'py>, output: &str) -> PyResult<Bound<'py, 
     for line in output.lines() {
         if let Some(caps) = re.captures(line) {
             let process = caps[1].to_string();
-            let ip = caps[2].to_string();
+            let ip = caps[2].trim_start_matches('[').trim_end_matches(']').to_string();
             let port: u16 = caps[3].parse().unwrap_or(0);
             set.insert((process, ip, port));
         }
@@ -247,6 +249,30 @@ struct TranscriptEvent {
     message_type: String,
     content_preview: String,
     project_path: String,
+    agent_id: String,
+    cwd: String,
+}
+
+/// Max chars kept from a tool result (they can be whole files / logs).
+const TOOL_RESULT_PREVIEW_LEN: usize = 2000;
+
+fn tool_result_text(block: &serde_json::Value) -> String {
+    match block.get("content") {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(serde_json::Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|b| {
+                if b.get("type")?.as_str()? == "text" {
+                    b.get("text")?.as_str()
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<&str>>()
+            .join(" "),
+        Some(v) => v.to_string(),
+        None => String::new(),
+    }
 }
 
 fn parse_transcript_impl(
@@ -255,16 +281,38 @@ fn parse_transcript_impl(
     preview_len: usize,
 ) -> Result<(Vec<TranscriptEvent>, u64), String> {
     let file_path = std::path::Path::new(path);
-    let session_id = file_path
+    let stem = file_path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_string();
-    let project_path = file_path
-        .parent()
-        .and_then(|p| p.to_str())
-        .unwrap_or("")
-        .to_string();
+    let parent = file_path.parent();
+    // Subagent transcripts live at <project>/<session>/subagents/agent-<id>.jsonl.
+    // Attribute them to the parent session and project instead of
+    // session_id="agent-<id>" / project_path=".../subagents".
+    let in_subagents = parent
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        == Some("subagents");
+    let (default_session, project_path, file_agent_id) = if in_subagents {
+        let session_dir = parent.and_then(|p| p.parent());
+        let session = session_dir
+            .and_then(|d| d.file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
+        let project = session_dir
+            .and_then(|d| d.parent())
+            .and_then(|p| p.to_str())
+            .unwrap_or("")
+            .to_string();
+        (session, project, stem.trim_start_matches("agent-").to_string())
+    } else {
+        let project = parent.and_then(|p| p.to_str()).unwrap_or("").to_string();
+        (stem.clone(), project, String::new())
+    };
+    let mut tool_names: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
 
     let file = File::open(path).map_err(|e| e.to_string())?;
     let mut reader = BufReader::new(file);
@@ -274,6 +322,9 @@ fn parse_transcript_impl(
 
     let mut events = Vec::new();
     let mut line_buf = String::new();
+    // Offset just past the last complete (newline-terminated) line. A line
+    // still being written must be re-read next time, not skipped.
+    let mut consumed = since_offset;
 
     loop {
         line_buf.clear();
@@ -281,6 +332,10 @@ fn parse_transcript_impl(
         if bytes_read == 0 {
             break;
         }
+        if !line_buf.ends_with('\n') {
+            break;
+        }
+        consumed += bytes_read as u64;
 
         let trimmed = line_buf.trim();
         if trimmed.is_empty() {
@@ -305,10 +360,67 @@ fn parse_transcript_impl(
         } else {
             0.0
         };
+        let session_id = entry
+            .get("sessionId")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| default_session.clone());
+        let agent_id = entry
+            .get("agentId")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| file_agent_id.clone());
+
+        let cwd = entry
+            .get("cwd")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
 
         match event_type {
+            // Session renamed in Claude Code: surfaced as a pseudo-event so
+            // the collector can name the session (no timestamp on the line).
+            "custom-title" => {
+                if let Some(title) = entry.get("customTitle").and_then(|v| v.as_str()) {
+                    if !title.trim().is_empty() {
+                        events.push(TranscriptEvent {
+                            timestamp: ts,
+                            session_id: session_id.clone(),
+                            message_type: "session_title".to_string(),
+                            content_preview: truncate_str(title.trim(), 200).to_string(),
+                            project_path: project_path.clone(),
+                            agent_id: agent_id.clone(),
+                            cwd: cwd.clone(),
+                        });
+                    }
+                }
+            }
             "user" => {
                 let msg = &entry["message"];
+                // Tool results now arrive inside user turns as
+                // content[].type == "tool_result" (no more "progress" lines).
+                if let Some(arr) = msg.get("content").and_then(|v| v.as_array()) {
+                    for block in arr {
+                        if block.get("type").and_then(|v| v.as_str()) != Some("tool_result") {
+                            continue;
+                        }
+                        let id = block.get("tool_use_id").and_then(|v| v.as_str()).unwrap_or("");
+                        let name = tool_names.get(id).map(|s| s.as_str()).unwrap_or("unknown");
+                        let text = tool_result_text(block);
+                        events.push(TranscriptEvent {
+                            timestamp: ts,
+                            session_id: session_id.clone(),
+                            message_type: format!("tool_result:{name}"),
+                            content_preview: truncate_str(
+                                &text, preview_len.min(TOOL_RESULT_PREVIEW_LEN),
+                            ).to_string(),
+                            project_path: project_path.clone(),
+                            cwd: cwd.clone(),
+                            agent_id: agent_id.clone(),
+                        });
+                    }
+                }
                 let content = extract_content(msg);
                 let trimmed_content = content.trim();
                 if trimmed_content.is_empty() {
@@ -325,6 +437,8 @@ fn parse_transcript_impl(
                     message_type: "user".to_string(),
                     content_preview: truncate_str(&content, preview_len).to_string(),
                     project_path: project_path.clone(),
+                    cwd: cwd.clone(),
+                    agent_id: agent_id.clone(),
                 });
             }
             "assistant" => {
@@ -352,6 +466,8 @@ fn parse_transcript_impl(
                                 message_type: "assistant_text".to_string(),
                                 content_preview: truncate_str(text, preview_len).to_string(),
                                 project_path: project_path.clone(),
+                                cwd: cwd.clone(),
+                                agent_id: agent_id.clone(),
                             });
                         }
                         "tool_use" => {
@@ -363,6 +479,9 @@ fn parse_transcript_impl(
                             let tool_input = block
                                 .get("input")
                                 .unwrap_or(&empty_obj);
+                            if let Some(id) = block.get("id").and_then(|v| v.as_str()) {
+                                tool_names.insert(id.to_string(), tool_name.to_string());
+                            }
                             let preview = tool_input_preview(tool_name, tool_input);
                             events.push(TranscriptEvent {
                                 timestamp: ts,
@@ -371,6 +490,8 @@ fn parse_transcript_impl(
                                 content_preview: truncate_str(&preview, preview_len)
                                     .to_string(),
                                 project_path: project_path.clone(),
+                                cwd: cwd.clone(),
+                                agent_id: agent_id.clone(),
                             });
                         }
                         _ => {}
@@ -401,6 +522,8 @@ fn parse_transcript_impl(
                         message_type: format!("tool_result:{tool_name}"),
                         content_preview: truncate_str(&output_str, preview_len).to_string(),
                         project_path: project_path.clone(),
+                        cwd: cwd.clone(),
+                        agent_id: agent_id.clone(),
                     });
                 }
             }
@@ -408,8 +531,7 @@ fn parse_transcript_impl(
         }
     }
 
-    let final_offset = reader.stream_position().map_err(|e| e.to_string())?;
-    Ok((events, final_offset))
+    Ok((events, consumed))
 }
 
 /// Parse a JSONL transcript file into structured events.
@@ -431,9 +553,11 @@ fn parse_transcript<'py>(
         let dict = PyDict::new(py);
         dict.set_item("timestamp", ev.timestamp)?;
         dict.set_item("session_id", &ev.session_id)?;
+        dict.set_item("agent_id", &ev.agent_id)?;
         dict.set_item("message_type", &ev.message_type)?;
         dict.set_item("content_preview", &ev.content_preview)?;
         dict.set_item("project_path", &ev.project_path)?;
+        dict.set_item("cwd", &ev.cwd)?;
         py_list.append(dict)?;
     }
 

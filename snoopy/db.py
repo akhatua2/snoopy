@@ -12,6 +12,7 @@ Production hardening:
 import logging
 import sqlite3
 import threading
+import time
 from pathlib import Path
 
 from snoopy.config import DB_PATH
@@ -158,6 +159,19 @@ CREATE TABLE IF NOT EXISTS claude_events (
     project_path TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_claude_ts ON claude_events(timestamp);
+
+-- One row per Claude Code session: a human name for it. Remote (ssh)
+-- sessions only have an opaque ssh-<uuid> project folder, so the title,
+-- the transcript's own cwd, or the first prompt name the work instead.
+CREATE TABLE IF NOT EXISTS claude_sessions (
+    session_id TEXT PRIMARY KEY,
+    project_path TEXT,
+    cwd TEXT,
+    title TEXT,
+    first_prompt TEXT,
+    first_ts REAL,
+    last_ts REAL
+);
 
 CREATE TABLE IF NOT EXISTS network_events (
     id INTEGER PRIMARY KEY,
@@ -313,7 +327,8 @@ CREATE TABLE IF NOT EXISTS mail_events (
     is_from_me INTEGER,
     read INTEGER,
     deleted INTEGER,
-    flagged INTEGER
+    flagged INTEGER,
+    global_message_id INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_mail_ts ON mail_events(timestamp);
 CREATE INDEX IF NOT EXISTS idx_mail_message_id ON mail_events(message_id);
@@ -461,6 +476,27 @@ class Database:
             conn.execute("ALTER TABLE window_events ADD COLUMN active_s REAL")
             log.info("migrated window_events: added active_s")
 
+        cur = conn.execute("PRAGMA table_info(mail_events)")
+        mail_cols = {row[1] for row in cur.fetchall()}
+        if mail_cols and "global_message_id" not in mail_cols:
+            conn.execute("ALTER TABLE mail_events ADD COLUMN global_message_id INTEGER")
+            log.info("migrated mail_events: added global_message_id")
+        if mail_cols:
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_mail_gid ON mail_events(global_message_id)"
+            )
+
+        cur = conn.execute("PRAGMA table_info(claude_events)")
+        claude_cols = {row[1] for row in cur.fetchall()}
+        if claude_cols and "agent_id" not in claude_cols:
+            # Set for subagent transcripts; session_id is the parent session.
+            conn.execute("ALTER TABLE claude_events ADD COLUMN agent_id TEXT")
+            log.info("migrated claude_events: added agent_id")
+        if claude_cols and "cwd" not in claude_cols:
+            # Working directory from the transcript (the remote path for ssh).
+            conn.execute("ALTER TABLE claude_events ADD COLUMN cwd TEXT")
+            log.info("migrated claude_events: added cwd")
+
         cur = conn.execute("PRAGMA table_info(slack_events)")
         slack_cols = {row[1] for row in cur.fetchall()}
         if slack_cols and "unread" not in slack_cols:
@@ -547,15 +583,30 @@ class Database:
         self, table: str, column: str | None = None, value: str | None = None,
     ) -> float | None:
         """Latest ``timestamp`` in ``table``, optionally where ``column = value``."""
-        sql = f"SELECT MAX(timestamp) FROM {table}"
-        params: tuple = ()
+        # Ignore future-dated rows: one bogus far-future timestamp otherwise
+        # breaks every "rebase after the source DB was reset" recovery.
+        sql = f"SELECT MAX(timestamp) FROM {table} WHERE timestamp <= ?"
+        params: tuple = (time.time() + 300,)
         if column is not None:
-            sql += f" WHERE {column} = ?"
-            params = (value,)
+            sql += f" AND {column} = ?"
+            params += (value,)
         conn = self._ensure_conn()
         with self._lock:
             row = conn.execute(sql, params).fetchone()
         return row[0] if row else None
+
+    def scalar(self, sql: str, params: tuple = ()):
+        """First column of the first row, or None."""
+        conn = self._ensure_conn()
+        with self._lock:
+            row = conn.execute(sql, params).fetchone()
+        return row[0] if row else None
+
+    def exists(self, sql: str, params: tuple = ()) -> bool:
+        """True if ``sql`` returns at least one row."""
+        conn = self._ensure_conn()
+        with self._lock:
+            return conn.execute(sql, params).fetchone() is not None
 
     def set_watermark(self, collector_name: str, watermark: str, run_ts: float) -> None:
         """Upsert the watermark for a collector."""
@@ -570,6 +621,34 @@ class Database:
                 (collector_name, watermark, run_ts),
             )
             conn.commit()
+
+    def upsert_claude_sessions(self, rows: list[tuple]) -> None:
+        """Merge (session_id, project_path, cwd, title, first_prompt, first_ts, last_ts) rows.
+
+        Title follows the latest rename; cwd and first_prompt keep the first
+        non-empty value seen; first_ts/last_ts widen.
+        """
+        if not rows:
+            return
+        conn = self._ensure_conn()
+        with self._lock:
+            with conn:
+                conn.executemany(
+                    """INSERT INTO claude_sessions
+                         (session_id, project_path, cwd, title, first_prompt, first_ts, last_ts)
+                       VALUES (?, ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''),
+                               NULLIF(?, 0), NULLIF(?, 0))
+                       ON CONFLICT(session_id) DO UPDATE SET
+                         project_path = COALESCE(project_path, excluded.project_path),
+                         cwd = COALESCE(cwd, excluded.cwd),
+                         title = COALESCE(excluded.title, title),
+                         first_prompt = COALESCE(first_prompt, excluded.first_prompt),
+                         first_ts = MIN(COALESCE(first_ts, excluded.first_ts),
+                                        COALESCE(excluded.first_ts, first_ts)),
+                         last_ts = MAX(COALESCE(last_ts, excluded.last_ts),
+                                       COALESCE(excluded.last_ts, last_ts))""",
+                    rows,
+                )
 
     # ── health ──────────────────────────────────────────────────────────
 

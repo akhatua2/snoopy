@@ -18,6 +18,7 @@ from AppKit import NSScreen, NSWorkspace
 import snoopy.config as config
 from snoopy.buffer import Event
 from snoopy.collectors.base import BaseCollector
+from snoopy.collectors.system import display_asleep
 
 log = logging.getLogger(__name__)
 
@@ -120,7 +121,29 @@ class WindowCollector(BaseCollector):
                 self._active_s += min(now - self._last_tick, config.WINDOW_ACTIVE_IDLE_S)
         self._last_tick = now
 
+    def _close_current(self, end: float) -> None:
+        """End the open window row at ``end`` and forget it."""
+        if self._last_app:
+            self._emit_previous(end, _get_keyboard_idle(), _get_mouse_idle())
+        self._last_app = self._last_title = None
+        self._last_ts = 0.0
+
     def collect(self) -> None:
+        now = time.time()
+        # Asleep between polls (lid closed, or DarkWake maintenance cycles):
+        # the focused window did not keep running for those hours. End its
+        # row at the last poll we saw; a fresh row starts below.
+        if self._last_tick and now - self._last_tick > config.WINDOW_SLEEP_GAP_S:
+            self._close_current(self._last_tick)
+            self._last_tick = now
+        # Display off (idle sleep, a DarkWake with the lid shut, or a call
+        # left open by the bed overnight): nobody is using the window.
+        # Background work (Claude Code, shells) is logged by its own collectors.
+        if display_asleep():
+            self._close_current(now)
+            self._last_tick = now
+            return
+
         workspace = NSWorkspace.sharedWorkspace()
         active = workspace.activeApplication()
         if not active:
@@ -148,10 +171,7 @@ class WindowCollector(BaseCollector):
         # Lock screen / screensaver: close out the previous window without
         # crediting it (or the lock screen itself) with the time away.
         if app_name in config.WINDOW_EXCLUDED_APPS:
-            if self._last_app:
-                self._emit_previous(now, _get_keyboard_idle(), _get_mouse_idle())
-                self._last_app = self._last_title = None
-                self._last_ts = 0.0
+            self._close_current(now)
             return
 
         # Deduplicate: skip if same app + title

@@ -64,6 +64,13 @@ def _fetch_events(helper_app: str) -> list[dict]:
         return []
 
 
+def _normalize_attendees(value: str | None) -> str:
+    """Stored attendee lists predate sorting; compare them order-insensitively."""
+    if not value:
+        return ""
+    return ", ".join(sorted(value.split(", ")))
+
+
 class CalendarCollector(BaseCollector):
     name = "calendar"
     interval = config.CALENDAR_INTERVAL
@@ -87,17 +94,26 @@ class CalendarCollector(BaseCollector):
         # Load all active events from DB
         cur = conn.execute(
             "SELECT id, event_uid, start_time, title, calendar_name, "
-            "end_time, location, attendees, is_all_day, is_recurring "
-            "FROM calendar_events WHERE status = 'active'"
+            "end_time, location, attendees, is_all_day, is_recurring, status "
+            "FROM calendar_events"
         )
+        # Load every status: an event that comes back after being marked
+        # removed used to hit the UNIQUE(uid, start) constraint on INSERT OR
+        # IGNORE (a no-op) yet log "added" again on every poll, forever.
         db_events = {}
+        removed_events = {}
         for row in cur.fetchall():
             key = (row[1], row[2])  # (event_uid, start_time)
-            db_events[key] = {
+            rec = {
                 "id": row[0], "title": row[3], "calendar_name": row[4],
-                "end_time": row[5], "location": row[6], "attendees": row[7],
+                "end_time": row[5], "location": row[6],
+                "attendees": _normalize_attendees(row[7]),
                 "is_all_day": row[8], "is_recurring": row[9],
             }
+            if row[10] == "active":
+                db_events[key] = rec
+            else:
+                removed_events[key] = rec
 
         seen_keys = set()
         added = 0
@@ -111,7 +127,9 @@ class CalendarCollector(BaseCollector):
 
             key = (uid, start)
             seen_keys.add(key)
-            attendees = ", ".join(ev.get("attendees", []))
+            # EventKit returns attendees in no fixed order; unsorted joins made
+            # ~99.9% of all "modified" changes pure re-orderings.
+            attendees = ", ".join(sorted(ev.get("attendees", [])))
 
             new_vals = {
                 "title": ev.get("title", ""),
@@ -123,7 +141,25 @@ class CalendarCollector(BaseCollector):
                 "is_recurring": int(ev.get("recurring", False)),
             }
 
-            if key not in db_events:
+            if key in removed_events:
+                existing = removed_events[key]
+                conn.execute(
+                    "UPDATE calendar_events SET status='active', title=?, calendar_name=?, "
+                    "end_time=?, location=?, attendees=?, is_all_day=?, "
+                    "is_recurring=?, last_seen=? WHERE id=?",
+                    (new_vals["title"], new_vals["calendar_name"],
+                     new_vals["end_time"], new_vals["location"],
+                     new_vals["attendees"], new_vals["is_all_day"],
+                     new_vals["is_recurring"], now, existing["id"]),
+                )
+                conn.execute(
+                    "INSERT INTO calendar_changes "
+                    "(timestamp, event_uid, title, change_type) "
+                    "VALUES (?, ?, ?, 'added')",
+                    (now, uid, new_vals["title"]),
+                )
+                added += 1
+            elif key not in db_events:
                 conn.execute(
                     "INSERT OR IGNORE INTO calendar_events "
                     "(timestamp, event_uid, title, calendar_name, start_time, "

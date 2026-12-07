@@ -5,7 +5,9 @@ Each browser stores history in a SQLite DB with different timestamp epochs:
 - Firefox: microseconds since Unix epoch
 - Safari: seconds since 2001-01-01
 
-We copy the DB before reading because Chrome/Arc hold a write lock.
+We copy the DB before reading because Chrome/Arc hold a write lock; the copy
+is shared across visits/searches/downloads and skipped when the source is
+unchanged since the last successful pass.
 A per-browser watermark (last_visit_id) avoids re-importing old visits.
 """
 
@@ -40,6 +42,22 @@ class BrowserCollector(BaseCollector):
 
     def setup(self) -> None:
         self._permission_warned: set[str] = set()
+        # (mtime, size) of each source DB + sidecars at the last fully
+        # successful pass; unchanged sources are skipped instead of re-copied
+        # (Chrome History is ~57 MB and was copied 3x every 30s).
+        self._sigs: dict[str, tuple] = {}
+        self._cycle_copies: dict[str, str] | None = None
+
+    @staticmethod
+    def _signature(path: Path) -> tuple:
+        sig = []
+        for suffix in ("", "-wal", "-journal"):
+            try:
+                st = os.stat(str(path) + suffix)
+                sig.append((st.st_mtime_ns, st.st_size))
+            except OSError:
+                sig.append(None)
+        return tuple(sig)
 
     def collect(self) -> None:
         # Each source is isolated: a failure in one browser/table (e.g. a
@@ -59,11 +77,32 @@ class BrowserCollector(BaseCollector):
             ("chrome bookmarks", lambda: self._collect_bookmarks("chrome", chrome_bm)),
             ("arc bookmarks", lambda: self._collect_bookmarks("arc", arc_bm)),
         )
-        for label, fn in tasks:
-            try:
-                fn()
-            except Exception:
-                log.exception("[%s] %s sub-collection failed", self.name, label)
+        sources = {
+            "chrome": chrome_hist, "arc": arc_hist,
+            "safari": config.SAFARI_HISTORY,
+        }
+        current = {k: self._signature(p) for k, p in sources.items()}
+        failed: set[str] = set()
+        self._cycle_copies = {}
+        try:
+            for label, fn in tasks:
+                src = label.split()[0]
+                if src in current and " bookmarks" not in label and \
+                        self._sigs.get(src) == current[src]:
+                    continue  # source DB unchanged since last good pass
+                try:
+                    fn()
+                except Exception:
+                    failed.add(src)
+                    log.exception("[%s] %s sub-collection failed", self.name, label)
+                    self.soft_error(f"{label} sub-collection failed")
+        finally:
+            for tmp in self._cycle_copies.values():
+                self._remove_copy(tmp)
+            self._cycle_copies = None
+        for src, sig in current.items():
+            if src not in failed:
+                self._sigs[src] = sig
 
     def _collect_chromium(self, browser: str, db_path: Path) -> None:
         """Collect from Chrome or Arc (same Chromium schema)."""
@@ -235,6 +274,13 @@ class BrowserCollector(BaseCollector):
                 )
                 return
 
+            # Chrome rebuilt History on Nov 22 (ids restarted at 1); without
+            # this the watermark (3387) matched nothing ever again.
+            last_id = self._rebase_if_reset(
+                conn, watermark_key, int(last_id), browser, "download_events",
+                "SELECT MAX(id) FROM downloads",
+                "SELECT MIN(id) - 1 FROM downloads WHERE start_time > ?",
+            )
             cur = conn.execute(
                 """SELECT id, target_path, tab_url, total_bytes,
                           start_time, mime_type
@@ -474,14 +520,20 @@ class BrowserCollector(BaseCollector):
         appear missing ("no such table: visits"). Copy the -wal/-shm sidecars
         alongside so SQLite can reconstruct a consistent view.
         """
+        cache = getattr(self, "_cycle_copies", None)
+        if cache is not None and str(src) in cache:
+            return cache[str(src)]
         try:
             fd, tmp = tempfile.mkstemp(suffix=".db")
             os.close(fd)
             shutil.copy2(str(src), tmp)
-            for suffix in ("-wal", "-shm"):
+            # -journal: Chrome History uses a rollback journal, not WAL
+            for suffix in ("-wal", "-shm", "-journal"):
                 sidecar = str(src) + suffix
                 if os.path.exists(sidecar):
                     shutil.copy2(sidecar, tmp + suffix)
+            if cache is not None:
+                cache[str(src)] = tmp
             return tmp
         except PermissionError:
             key = str(src)
@@ -493,8 +545,14 @@ class BrowserCollector(BaseCollector):
             log.exception("failed to copy db %s", src)
             return None
 
+    def _cleanup_db(self, tmp: str) -> None:
+        """Remove a temp DB copy unless it is shared for the rest of this cycle."""
+        cache = getattr(self, "_cycle_copies", None)
+        if cache is not None and tmp in cache.values():
+            return
+        self._remove_copy(tmp)
+
     @staticmethod
-    def _cleanup_db(tmp: str) -> None:
-        """Remove a temp DB copy and any -wal/-shm sidecars it brought along."""
-        for path in (tmp, tmp + "-wal", tmp + "-shm"):
+    def _remove_copy(tmp: str) -> None:
+        for path in (tmp, tmp + "-wal", tmp + "-shm", tmp + "-journal"):
             Path(path).unlink(missing_ok=True)

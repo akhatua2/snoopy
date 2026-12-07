@@ -104,6 +104,31 @@ def _remove_pid() -> None:
     PID_PATH.unlink(missing_ok=True)
 
 
+_LAUNCHD_LOG_MAX = 5 * 1024 * 1024
+_LAUNCHD_LOG_KEEP = 256 * 1024
+
+
+def _cap_launchd_logs() -> None:
+    """launchd's StandardErrorPath files are never rotated (snoopy.stderr.log
+    reached 22 MB, menubar.stderr.log 15 MB). Keep only the tail when large.
+    Truncating in place keeps launchd's open file descriptors valid."""
+    for name in ("snoopy.stderr.log", "menubar.stderr.log", "snoopy.stdout.log"):
+        path = DATA_DIR / name
+        try:
+            size = path.stat().st_size
+            if size <= _LAUNCHD_LOG_MAX:
+                continue
+            with open(path, "rb+") as f:
+                f.seek(size - _LAUNCHD_LOG_KEEP)
+                tail = f.read()
+                f.seek(0)
+                f.write(b"[snoopy: older output truncated]\n" + tail)
+                f.truncate()
+            log.info("truncated %s (%d MB)", name, size // (1024 * 1024))
+        except OSError:
+            continue
+
+
 class Daemon:
     """Main daemon process that owns the DB, buffer, and all collectors."""
 
@@ -115,6 +140,7 @@ class Daemon:
 
     def start(self) -> None:
         _setup_logging()
+        _cap_launchd_logs()
         _write_pid()
         log.info("snoopy daemon starting (pid=%d)", os.getpid())
 
@@ -158,6 +184,7 @@ class Daemon:
             self.buffer.flush()
         # Re-apply schema in case new tables were added
         self.db._ensure_conn().executescript(Database._get_schema())
+        Database._migrate(self.db._ensure_conn())
         self.db._ensure_conn().commit()
         self._start_collectors()
         self.db.log_health(time.time(), "reload")
@@ -172,8 +199,20 @@ class Daemon:
             log.info("collector %s started", collector.name)
 
     def _stop_collectors(self) -> None:
+        # Signal every collector first, then join briefly. Stopping them one
+        # by one waited up to interval+2s each (1802s for calendar), so
+        # launchd SIGKILLed the daemon on shutdown/reboot before the final
+        # buffer flush.
         for c in self.collectors:
-            c.stop()
+            c._stop_event.set()
+        for c in self.collectors:
+            if c._thread and c._thread.is_alive():
+                c._thread.join(timeout=2)
+            try:
+                c.teardown()
+            except Exception:
+                log.exception("[%s] teardown failed", c.name)
+            log.info("[%s] stopped", c.name)
         self.collectors.clear()
 
     def _run_flush_loop(self) -> None:
@@ -210,12 +249,16 @@ class Daemon:
 
         stale_now = {r.name for r in results if r.stale}
         newly_stale = stale_now - stale_last_seen
+        recovered = stale_last_seen - stale_now
         stale_last_seen.clear()
         stale_last_seen.update(stale_now)
 
-        for r in results:
-            if r.stale:
-                self.db.log_health(now, "collector_stale", details=r.name)
+        # Log transitions only; logging every hourly recheck wrote ~1,600
+        # collector_stale rows in 90 days.
+        for name in sorted(newly_stale):
+            self.db.log_health(now, "collector_stale", details=name)
+        for name in sorted(recovered):
+            self.db.log_health(now, "collector_recovered", details=name)
 
         if newly_stale:
             names = ", ".join(sorted(newly_stale))
@@ -229,11 +272,20 @@ class Daemon:
     def _notify(title: str, message: str) -> None:
         try:
             import subprocess
-            script = f'display notification {message!r} with title {title!r}'
-            subprocess.run(["osascript", "-e", script], timeout=5,
-                          capture_output=True)
+            # Pass text as argv: the old f-string used Python repr()
+            # (single quotes), which AppleScript rejects — no health
+            # notification was ever shown.
+            script = (
+                "on run argv\n"
+                "display notification (item 1 of argv) with title (item 2 of argv)\n"
+                "end run"
+            )
+            proc = subprocess.run(["osascript", "-e", script, message, title],
+                                  timeout=15, capture_output=True, text=True)
+            if proc.returncode != 0:
+                log.warning("health notification failed: %s", proc.stderr.strip())
         except Exception:
-            log.exception("failed to show health notification")
+            log.warning("failed to show health notification", exc_info=True)
 
     def _handle_signal(self, signum, frame) -> None:
         log.info("received signal %d", signum)
