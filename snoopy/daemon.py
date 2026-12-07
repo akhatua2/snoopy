@@ -51,6 +51,7 @@ from snoopy.config import (
 )
 from snoopy.db import Database
 from snoopy.health import run_checks
+from snoopy.understand.worker import UnderstandCollector
 
 log = logging.getLogger("snoopy")
 
@@ -80,6 +81,7 @@ ALL_COLLECTORS = [
     PageContentCollector,
     DockCollector,
     ScreenCollector,
+    UnderstandCollector,
 ]
 
 
@@ -196,7 +198,7 @@ class Daemon:
     def _start_collectors(self) -> None:
         assert self.buffer is not None
         for cls in ALL_COLLECTORS:
-            if cls is ScreenCollector and not SCREEN_ENABLED:
+            if cls in (ScreenCollector, UnderstandCollector) and not SCREEN_ENABLED:
                 continue
             collector = cls(self.buffer, self.db)
             self.collectors.append(collector)

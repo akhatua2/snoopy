@@ -442,6 +442,31 @@ def cmd_journal(args: argparse.Namespace) -> None:
         print(f"wrote {path}")
 
 
+def cmd_cost(args: argparse.Namespace) -> None:
+    import datetime as dt
+    import sqlite3
+
+    from snoopy.config import DB_PATH
+    from snoopy.understand.worker import spend
+
+    since = (dt.datetime.combine(dt.date.today(), dt.time())
+             - dt.timedelta(days=args.days - 1))
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        rows = spend(conn, since.timestamp())
+    except sqlite3.OperationalError:
+        rows = []
+    print(f"Model spend since {since:%a %b %d}:")
+    if not rows:
+        print("  no calls")
+    total = 0.0
+    for purpose, n, failed, inp, out, usd in rows:
+        total += usd or 0
+        print(f"  {purpose:14} {n:5} calls ({failed or 0} failed)  "
+              f"{(inp or 0) / 1e3:8.0f}k in {(out or 0) / 1e3:6.1f}k out  ${usd or 0:.4f}")
+    print(f"  {'total':14} {'':>34}  ${total:.4f}")
+
+
 def cmd_app(args: argparse.Namespace) -> None:
     """Build Snoopy.app and point the launch agents at it."""
     from snoopy import app_bundle
@@ -497,6 +522,10 @@ def main() -> None:
     p_journal.add_argument("--since", help="first day, YYYY-MM-DD (overrides --days)")
     p_journal.add_argument("--until", help="last day, YYYY-MM-DD (default: today)")
 
+    p_cost = sub.add_parser("cost", help="show what screen understanding has cost")
+    p_cost.add_argument("--days", type=int, default=1,
+                        help="number of days ending today (default: 1)")
+
     args = parser.parse_args()
 
     commands = {
@@ -511,6 +540,7 @@ def main() -> None:
         "app": cmd_app,
         "journal": cmd_journal,
         "health": cmd_health,
+        "cost": cmd_cost,
     }
 
     if args.command in commands:

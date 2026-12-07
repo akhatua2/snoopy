@@ -100,6 +100,20 @@ SCREEN_MAX_BYTES = 2 * 1024**3
 SCREEN_DIR = DATA_DIR / "screens"
 SCREEN_TRACE = os.environ.get("SNOOPY_SCREEN_TRACE", "0") == "1"  # log every decision
 
+# ── Understanding (see docs/UNDERSTANDING_DESIGN.md) ──────────────────
+# Nothing is sent to a model unless OPENAI_API_KEY is set.
+OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
+UNDERSTAND_MODEL = os.environ.get("SNOOPY_UNDERSTAND_MODEL", "gpt-6-luna")
+UNDERSTAND_TIER = os.environ.get("SNOOPY_UNDERSTAND_TIER", "flex")  # or "default"
+UNDERSTAND_INTERVAL = 90         # seconds between worker runs
+NOTE_MAX_FRAMES = 8              # frames per note call
+NOTE_OPEN_WAIT_S = 600           # note a still-open run after this long
+NOTE_IMAGE_QUALITY = 0.7         # JPEG quality of frames sent
+# Dollars per million tokens (input, output) at the default tier; Flex and
+# Batch are billed at half. Used only to report spend.
+MODEL_PRICES = {"gpt-6-luna": (0.10, 0.50)}
+SESSION_RELABEL_S = 600          # refresh the open session's label at most this often
+
 # ── Linus continual training ─────────────────────────────────────────
 # Paused by default: the Modal workspace is disabled, so every 12h cycle failed
 # after rebuilding a ~760 MB dataset. Set SNOOPY_LINUS_AUTO_TRAIN=1 to re-enable.
