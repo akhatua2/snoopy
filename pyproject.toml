@@ -57,5 +57,6 @@ python-version = "3.12"
 [tool.ty.rules]
 # PyObjC frameworks (Quartz, AppKit, FSEvents) use dynamic binding;
 # ty cannot resolve their attributes at analysis time.
-unresolved-attribute = "ignore"
-unresolved-import = "ignore"
+missing-attribute = "ignore"
+import-not-found = "ignore"
+missing-module-member = "ignore"  # e.g. AppKit.NSWorkspace, snoopy_native (Rust)

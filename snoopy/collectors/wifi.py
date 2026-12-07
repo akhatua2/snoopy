@@ -24,7 +24,7 @@ class WifiCollector(BaseCollector):
 
     def setup(self) -> None:
         self._last_ssid: str | None = None
-        self._client = CWWiFiClient.sharedWiFiClient()  # noqa: F821  # type: ignore[name-defined]
+        self._client = CWWiFiClient.sharedWiFiClient()  # noqa: F821  # ty: ignore[unresolved-reference]
 
     def collect(self) -> None:
         iface = self._client.interface()

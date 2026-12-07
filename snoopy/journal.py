@@ -182,9 +182,9 @@ def build_sessions(conn: sqlite3.Connection, start: float, end: float) -> list[S
             cur = Session(start=ts, end=seg_end)
         cur.end = max(cur.end, seg_end)
         cur.active_s += eff
-        cur.apps[app] += eff
+        cur.apps[app] += eff  # ty: ignore[invalid-assignment]
         if title:
-            cur.titles[(app, re.sub(r"\s+", " ", title)[:120])] += eff
+            cur.titles[(app, re.sub(r"\s+", " ", title)[:120])] += eff  # ty: ignore[invalid-assignment]
     if cur is not None:
         sessions.append(cur)
     return [s for s in sessions if s.active_s >= SESSION_MIN_ACTIVE_S]
@@ -454,9 +454,9 @@ def render_day(day: dt.date, sessions: list[Session], overview: str) -> str:
     total = sum(s.active_s for s in sessions)
     by_cat, by_proj = Counter(), Counter()
     for s in sessions:
-        by_cat[s.category or "other"] += s.active_s
+        by_cat[s.category or "other"] += s.active_s  # ty: ignore[invalid-assignment]
         if s.project:
-            by_proj[s.project] += s.active_s
+            by_proj[s.project] += s.active_s  # ty: ignore[invalid-assignment]
 
     out = [f"# {day:%A, %B %d %Y}", "", f"**Active time:** {_fmt_minutes(total)}", ""]
     if overview:
