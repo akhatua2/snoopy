@@ -982,11 +982,12 @@ class StatusBarController(NSObject):
         self._next.setFrame_(((_W - _PAD - 20, y + 4), (22, 22)))
         y += 34
         rw = _W - 2 * _PAD
-        # Always the same height, so the panel doesn't jump as you change days;
-        # the setup checklist has no days to change, so it fits its content.
+        # Past days are all the same height, so the panel doesn't jump as you
+        # step through them. Today (early on, a few rows) and the setup
+        # checklist fit their content instead of leaving a gap.
         h = _TIMELINE_MAX
-        if getattr(self, "_setup_key", None) is not None:
-            h = min(self._timeline_h, _TIMELINE_MAX)
+        if getattr(self, "_setup_key", None) is not None or self._day_offset == 0:
+            h = min(self._timeline_h, _TIMELINE_MAX) if self._timeline_h else 24  # the empty line
         self._scroll.setFrame_(((_PAD, y), (rw, h)))
         self._scroll.setHidden_(not self._timeline_h)
         self._empty.setHidden_(bool(self._timeline_h))

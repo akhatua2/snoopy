@@ -28,7 +28,7 @@ import json
 import re
 import sqlite3
 import time
-from collections import Counter
+from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -203,8 +203,8 @@ class Episode:
     start: float
     end: float
     active_s: float = 0.0
-    apps: Counter = field(default_factory=Counter)
-    hours: Counter = field(default_factory=Counter)   # hour -> seconds on screen
+    apps: defaultdict[str, float] = field(default_factory=lambda: defaultdict(float))
+    hours: defaultdict[int, float] = field(default_factory=lambda: defaultdict(float))  # hour -> s
     sent: list[float] = field(default_factory=list)
     detours: list[tuple[str, float]] = field(default_factory=list)
     detours_into: str = ""   # set on a side trip: the key of the thread it joined
@@ -219,7 +219,7 @@ class Thread:
     kind: str
     name: str
     episodes: list[Episode]
-    apps: Counter = field(default_factory=Counter)
+    apps: defaultdict[str, float] = field(default_factory=lambda: defaultdict(float))
     minutes: list[float] = field(default_factory=lambda: [0.0] * 24)
     sent: int = 0
     evidence: list[str] = field(default_factory=list)
@@ -599,7 +599,7 @@ def _bundle_sites(eps: list[Episode]) -> None:
     glances. Only pages that could never be a thread alone are bundled, so a
     key already on the timeline is never taken over. A later burst on the
     same site is its own bundle ("web:luma.com@15:10")."""
-    total: Counter = Counter()
+    total: defaultdict[str, float] = defaultdict(float)
     for e in eps:
         total[e.key] += e.active_s
     last_end: dict[str, float] = {}
@@ -616,12 +616,13 @@ def _bundle_sites(eps: list[Episode]) -> None:
         e.key, e.name = current[site], site
 
 
-def _absorb_detours(eps: list[Episode], asks: list[tuple[float, str]] = ()) -> None:
+def _absorb_detours(eps: list[Episode], asks: list[tuple[float, str]] | None = None) -> None:
     """A short side trip with the same thread on both sides joins that thread
     (searching something mid-chat, then going back to the chat). Chats you
     wrote in, channels, meetings and work never join another thread, nor does
     anything you spent DETOUR_MAX_S on over the day: those are their own."""
-    total: Counter = Counter()
+    asks = asks or []
+    total: defaultdict[str, float] = defaultdict(float)
     for e in eps:
         total[e.key] += e.active_s
     for i, e in enumerate(eps):
@@ -664,7 +665,7 @@ def build_threads(conn: sqlite3.Connection, start: float, end: float) -> list[Th
         t.episodes.append(e)
         if e.detours_into:
             continue  # its time counts, its apps don't change the thread's icon
-        t.apps.update(e.apps)
+        _add(t.apps, e.apps)
     _merge_group_dms(threads, logs)
     _merge_thin_sittings(threads, logs)
     for t in threads.values():
@@ -697,9 +698,20 @@ def _members(logs: _Logs, group: str) -> list[str]:
                    and contact and contact != chat})
 
 
+def _add(into: dict, other: dict) -> None:
+    """Add ``other``'s seconds into ``into``, key by key."""
+    for k, v in other.items():
+        into[k] = into.get(k, 0.0) + v
+
+
+def _top(seconds: dict[str, float], n: int) -> list[str]:
+    """The ``n`` keys with the most seconds (ties keep their first-seen order)."""
+    return sorted(seconds, key=lambda k: seconds[k], reverse=True)[:n]
+
+
 def _absorb(into: Thread, t: Thread) -> None:
     into.episodes = sorted(into.episodes + t.episodes, key=lambda e: e.start)
-    into.apps.update(t.apps)
+    _add(into.apps, t.apps)
 
 
 def _merge_group_dms(threads: dict[str, Thread], logs: _Logs) -> None:
@@ -967,7 +979,7 @@ def _listing(threads: list[Thread]) -> str:
                 "work": f"work on {t.name}", "reading": f"page: {t.name}",
                 "feed": f"feed: {t.name}", "watching": f"watched: {t.name}",
                 "meeting": f"meeting: {t.name}"}.get(t.kind, t.name)
-        apps = ", ".join(a for a, _ in t.apps.most_common(3))
+        apps = ", ".join(_top(t.apps, 3))
         head = (f"{i}. {dt.datetime.fromtimestamp(t.start):%H:%M}-"
                 f"{dt.datetime.fromtimestamp(t.end):%H:%M}, {mins} min on screen"
                 f"{f', {t.sent} messages sent' if t.sent else ''}, via {apps}: {what}")
@@ -984,11 +996,10 @@ def _must_appear(t: Thread) -> bool:
 
 
 def _icons(threads: list[Thread]) -> list[str]:
-    c: Counter = Counter()
+    c: defaultdict[str, float] = defaultdict(float)
     for t in threads:
-        for a, s in t.apps.items():
-            c[a] += s
-    return [a for a, _ in c.most_common(3)]
+        _add(c, t.apps)
+    return _top(c, 3)
 
 
 def _mark(t: Thread) -> str:

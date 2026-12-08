@@ -112,7 +112,7 @@ def _location() -> str | None:
         return None
 
 
-def check(asked: set[str] = frozenset()) -> list[Permission]:
+def check(asked: frozenset[str] | set[str] = frozenset()) -> list[Permission]:
     """The checklist, in order. ``asked`` holds the keys the user already
     clicked Allow on in this session (Screen Recording then needs a reopen)."""
     url = permissions.SETTINGS_URLS
