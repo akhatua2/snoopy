@@ -134,6 +134,9 @@ h4 .x{margin-left:auto;color:var(--t4);font:500 13px var(--r);padding-left:8px}
 .items{list-style:none;display:flex;flex-direction:column;gap:6px}
 .items li{display:grid;grid-template-columns:15px 1fr auto;column-gap:8px;font:13px/1.45 var(--r);color:var(--t1)}
 .items li>img,.items li>.noic{width:15px;height:15px;margin-top:2px}
+.ics{position:relative;width:15px;height:15px;margin-top:2px}
+.ics>img{width:15px;height:15px;display:block}
+.ics>.ic2{position:absolute;right:-6px;bottom:-5px;width:11px;height:11px;border-radius:3px;box-shadow:0 0 0 1.5px var(--bg,#1c1c1e)}
 .items li.bg{color:var(--t3)}
 .items .m{font:11.5px/19px var(--r);color:var(--t4);white-space:nowrap}
 .low{padding:2px 4px 40px 0}
@@ -279,7 +282,8 @@ function hydrate(root) {
     // A site with no Mac app of its own falls back to the next app named (often the browser).
     const alts = (el.dataset.alt || "").split("|").filter(Boolean);
     const next = i => (i < 0 ? icon(a) : icon(alts[i])).then(u => {
-      if (u) el.src = u; else if (i + 1 < alts.length) next(i + 1); else el.style.visibility = "hidden";
+      if (u) el.src = u; else if (i + 1 < alts.length) next(i + 1);
+      else if (el.dataset.solo) el.remove(); else el.style.visibility = "hidden";
     });
     next(-1);
   });
@@ -563,9 +567,15 @@ function evLine(ts, t) {
   return row("", t);
 }
 
+// An item done across two apps (a ticket in Chrome sent in Messages) shows both, the second tucked under the first.
+function appIcons(apps) {
+  if (!apps[0]) return `<span class="noic"></span>`;
+  const two = apps.slice(1).find(a => a !== apps[0]);
+  return `<span class="ics"><img data-app="${esc(apps[0])}" data-alt="${esc(apps.slice(1).join("|"))}">${two ? `<img class="ic2" data-app="${esc(two)}" data-solo="1">` : ""}</span>`;
+}
 function itemLi(it, when) {
   const open = S.openEv.has(it.id), logs = it.logs || [];
-  return `<li class="${it.background ? "bg" : ""}" ${logs.length ? `data-ev="${esc(it.id)}"` : ""}>${it.apps[0] ? `<img data-app="${esc(it.apps[0])}" data-alt="${esc(it.apps.slice(1).join("|"))}">` : `<span class="noic"></span>`}<span>${when ? `<em class="at">${hm(it.slice)}</em>` : ""}${esc(it.text)}</span><span class="m">${it.background ? "background" : dur(it.minutes)}</span>
+  return `<li class="${it.background ? "bg" : ""}" ${logs.length ? `data-ev="${esc(it.id)}"` : ""}>${appIcons(it.apps)}<span>${when ? `<em class="at">${hm(it.slice)}</em>` : ""}${esc(it.text)}</span><span class="m">${it.background ? "background" : dur(it.minutes)}</span>
     ${open ? `<div class="quote ev">${logs.map(l => evLine(l[0], l[1])).filter(Boolean).join("")}</div>` : ""}</li>`;
 }
 
