@@ -33,6 +33,8 @@ from snoopy.understand import mid
 log = logging.getLogger(__name__)
 
 GAP_S = 60 * 60           # parts of one row further apart than this are always two rows
+MAX_ROW_S = 3 * 3600      # a longer stretch is told as sessions of at most this
+GLANCE_MIN = 2            # a row this short (minutes) is a glance: it joins the row around it
 SLEEP_MIN_S = 3 * 3600    # an away stretch this long overnight is the night's sleep
 DAY_TURN_H = 4            # with no sleep seen, a day turns over at 4 am
 
@@ -246,10 +248,13 @@ def place(raw: dict, pid: dict[str, dict]) -> list[dict]:
         if not ps:
             continue
         ps.sort(key=lambda p: p["start"])
-        pieces, cur = [], [ps[0]]
+        pieces, cur, gaps = [], [ps[0]], []
         for p in ps[1:]:
-            if r.get("kind") != "alongside" and p["start"] - max(q["end"] for q in cur) > GAP_S:
+            gap = p["start"] - max(q["end"] for q in cur) > GAP_S
+            long = p["start"] - cur[0]["start"] > MAX_ROW_S
+            if r.get("kind") != "alongside" and (gap or long):
                 pieces.append(cur)
+                gaps.append(gap)
                 cur = [p]
             else:
                 cur.append(p)
@@ -258,18 +263,22 @@ def place(raw: dict, pid: dict[str, dict]) -> list[dict]:
         for k, piece in enumerate(pieces):
             uid = uuid.uuid4().hex[:12]
             label.setdefault(lid, []).append(uid)
-            links = [{"to": uid, "why": "came back to it", "seen": True}] if False else []
-            rows.append({"uid": uid, "parts": piece, "data": {
+            # a later session is told by its biggest part
+            big = max(piece, key=lambda q: q.get("minutes", 0))
+            rows.append({"uid": uid, "parts": piece, "gap_before": k > 0 and gaps[k - 1],
+                         "data": {
                 "title": r.get("title", "").strip() or piece[0]["title"],
                 "headline": r.get("headline", "").strip() if k == 0 else
-                (piece[0].get("summary") or r.get("headline", "")).strip(),
-                "kind": r.get("kind", "doing"), "links": links}})
+                (big.get("summary") or r.get("headline", "")).strip(),
+                "kind": r.get("kind", "doing"), "links": []}})
     by_uid = {r["uid"]: r for r in rows}
-    # a split row's later pieces carry on from the earlier one
+    # coming back to something after a break links the two; a long session
+    # that was only cut for length needs no link
     for uids in label.values():
         for a, b in zip(uids, uids[1:]):
-            by_uid[a]["data"]["links"].append({"to": b, "why": "came back to it later",
-                                              "seen": True, "again": True})
+            if by_uid[b].get("gap_before"):
+                by_uid[a]["data"]["links"].append({"to": b, "why": "came back to it later",
+                                                  "seen": True, "again": True})
     # parts the model left out join the row going on at their time, or stand alone
     for x, p in pid.items():
         if x in used:
@@ -283,9 +292,13 @@ def place(raw: dict, pid: dict[str, dict]) -> list[dict]:
             rows.append({"uid": uuid.uuid4().hex[:12], "parts": [p], "data": {
                 "title": p["title"], "headline": p.get("summary", ""), "kind": p["kind"],
                 "links": []}})
+    rows = _fold_glances(rows)
+    alive = {r["uid"] for r in rows}
     for ln in raw.get("links", []):
         f = label.get(ln.get("from", "").strip().upper())
         t = label.get(ln.get("to", "").strip().upper())
+        f = [u for u in f or [] if u in alive]
+        t = [u for u in t or [] if u in alive]
         if not f or not t or f == t:
             continue
         # from the piece that came before, to the first piece of the target after it
@@ -316,6 +329,28 @@ def rebuild(db: str, provider, now: float, workers: int = 16) -> int:
 
     with ThreadPoolExecutor(min(workers, len(todo) or 1)) as ex:
         return sum(ex.map(one, todo))
+
+
+def _fold_glances(rows: list[dict]) -> list[dict]:
+    """A row that's only a glance (a minute on a DM) goes into the row going
+    on at the time, or the nearest one within half an hour."""
+    def span(r):
+        return min(q["start"] for q in r["parts"]), max(q["end"] for q in r["parts"])
+    keep = []
+    for r in rows:
+        mins = sum(q.get("minutes", 0) for q in r["parts"])
+        if r["data"]["kind"] == "doing" and len(r["parts"]) == 1 and mins < GLANCE_MIN:
+            a, b = span(r)
+            near = [h for h in rows if h is not r and h["data"]["kind"] == "doing"
+                    and sum(q.get("minutes", 0) for q in h["parts"]) >= GLANCE_MIN
+                    and span(h)[0] - 1800 <= a <= span(h)[1] + 1800]
+            if near:
+                host = min(near, key=lambda h: 0 if span(h)[0] <= a <= span(h)[1]
+                           else min(abs(a - span(h)[0]), abs(a - span(h)[1])))
+                host["parts"].append(r["parts"][0])
+                continue
+        keep.append(r)
+    return keep
 
 
 def update(conn: sqlite3.Connection, provider, now: float, max_calls: int = 2) -> int:
