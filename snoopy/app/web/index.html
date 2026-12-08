@@ -147,6 +147,16 @@ h4 .x{margin-left:auto;color:var(--t4);font:500 13px var(--r);padding-left:8px}
 .items li[data-ev]{cursor:pointer}
 .dmark{grid-column:1/-1;font:600 11.5px/1 var(--r);letter-spacing:.05em;text-transform:uppercase;color:var(--t3);margin:22px 0 14px 50px}
 .dmark:first-of-type{margin-top:2px}
+.xl{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 6px;margin-top:4px;font:12.5px/1.45 var(--r);color:var(--t2);cursor:pointer}
+.xl b{font-weight:500;color:var(--mint)}
+.xl.back b{color:#C4A8FF}
+.xl u{text-decoration:underline;text-decoration-color:rgba(255,255,255,.3);text-underline-offset:3px;color:var(--t1)}
+.xl.guess u{text-decoration-style:dashed;color:var(--t2)}
+.xl small{font-size:11px;color:var(--t4)}
+.xl i{font-style:normal;color:var(--t3);flex-basis:100%}
+.n .hd small.du{color:var(--t4);margin-left:8px}
+.flash{animation:flash 1.6s ease-out}
+@keyframes flash{0%{background:rgba(159,245,208,.16)}100%{background:transparent}}
 .links{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:5px;font:12.5px/1.4 var(--r)}
 .links .seen{color:var(--t2)}
 .links .seen:before{content:"→ ";color:var(--t3)}
@@ -154,9 +164,9 @@ h4 .x{margin-left:auto;color:var(--t4);font:500 13px var(--r);padding-left:8px}
 .links .guess:before{content:"⇢ "}
 .links em{font-style:normal;color:var(--t4);margin-left:6px}
 .during{display:flex;flex-direction:column;gap:3px;margin-top:6px}
-.during>div{display:grid;grid-template-columns:14px 38px 1fr;column-gap:6px;font:12.5px/1.4 var(--r);color:var(--t2)}
+.during>div{display:grid;grid-template-columns:14px 58px 1fr;column-gap:6px;font:12.5px/1.4 var(--r);color:var(--t2)}
 .during img,.during .noic{width:14px;height:14px;margin-top:1px}
-.during em{font-style:normal;color:var(--t4);font-variant-numeric:tabular-nums}
+.during em{font-style:normal;color:var(--t4);font-variant-numeric:tabular-nums;white-space:nowrap}
 .during i{display:block;font-style:normal;color:var(--t4)}
 .n.alongside .tt{color:#D8C8FF;font-weight:500}
 .n.alongside>.r i{box-shadow:inset 0 0 0 1.5px rgba(196,168,255,.7)}
@@ -493,10 +503,11 @@ function render() {
     const open = isOpen(ri);
     const cls = ["n", r.kind, nextDay ? "last" : ""].join(" ");
     h += `<div class="${cls}" data-row="${ri}"><div class="t${live ? " live" : ""}">${hm(r.start)}</div><div class="r"><i class="${live ? "live" : r.minutes >= 60 ? "big" : ""}"></i></div><div class="c">
-      <h4 class="hd" data-toggle="${ri}"><span class="tt">${esc(r.title)}</span><small class="${live ? "live" : ""}">${hm(r.start)} – ${live ? "now" : hm(r.end)}</small><span class="x">${open ? "⌄" : "›"}</span></h4>
+      <h4 class="hd" data-toggle="${ri}"><span class="tt">${esc(r.title)}</span><small class="${live ? "live" : ""}">${hm(r.start)} – ${live ? "now" : hm(r.end)}</small>${S.zoom === "high" && r.minutes >= 45 ? `<small class="du">${about(r.minutes)}</small>` : ""}<span class="x">${open ? "⌄" : "›"}</span></h4>
       ${r.summary ? `<div class="d">${esc(r.summary)}</div>` : ""}
-      ${(r.links || []).length ? `<div class="links">${r.links.map(l => l.again ? `<span class="seen">Back to it at ${hm(l.at)}</span>` : `<span class="${l.seen ? "seen" : "guess"}" title="${esc(l.why)}">Led to ${esc(l.title)}${l.seen ? "" : `<em>${esc(l.why)}</em>`}</span>`).join("")}</div>` : ""}
-      ${!open ? people(r) + (r.people.length ? "" : thumbs(r.frames, r.apps[0])) : stretches(r, ri, live)}
+      ${linkLines(r.from, "From") + linkLines(r.links, "Led to")}
+      ${!open ? people(r) + (r.people.length || S.zoom === "high" ? "" : thumbs(r.frames, r.apps[0]))
+              : (S.zoom === "high" ? people(r) : "") + stretches(r, ri, live)}
     </div><div class="a" ${ri === 0 ? 'id="along"' : ""}></div></div>`;
   });
   h += `</div>`;
@@ -511,10 +522,35 @@ function render() {
   renderInspector();
 }
 
+// "Led to" and "From" lines: what one thing led to, with the reason. A
+// click goes to it, on its own day if it's another.
+function linkLines(ls, word) {
+  return (ls || []).map(l => `<div class="xl ${l.seen ? "seen" : "guess"}${word === "From" ? " back" : ""}" data-jump="${l.at}"><b>${word}</b><u>${esc(l.title)}</u><small>${(rowAt(l.at) || {}).day === S.date ? "" : new Date(l.at * 1000).toLocaleDateString(undefined, {weekday: "long"}) + " "}${hm(l.at)}</small>${l.why ? `<i>${esc(l.why)}</i>` : ""}</div>`).join("");
+}
+const about = m => m >= 60 ? `about ${Math.round(m / 30) / 2} h` : `about ${Math.round(m / 15) * 15} min`;
+// The row a part (by its start) sits in.
+const rowAt = ts => S.thread && (S.thread.rows.find(r => r.stretches.some(s => s.start === ts || (s.during || []).some(x => x.start === ts)))
+  || S.thread.rows.find(r => r.start === ts));
+async function jump(ts) {
+  const r = rowAt(ts);
+  if (!r) return;
+  if (S.zoom === "high" && r.day !== S.date) await go(r.day);
+  const vi = S.view.rows.indexOf(r);
+  if (vi >= 0 && !isOpen(vi)) { S.open.has(vi) ? S.open.delete(vi) : S.open.add(vi); render(); }
+  const el = document.querySelector(`#daypage [data-at~="${ts}"]`) || document.querySelector(`#daypage [data-row="${vi}"]`);
+  if (!el) return;
+  el.scrollIntoView({block: "center", behavior: "smooth"});
+  el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash");
+}
+document.addEventListener("click", e => {
+  const j = e.target.closest("[data-jump]");
+  if (j) { e.stopPropagation(); jump(+j.dataset.jump); }
+}, true);
 function people(r) {
   if (!r.people.length) return "";
-  const app = r.apps.find(a => CHAT.includes(a)) || "";
-  return `<div class="pills">${r.people.slice(0, 6).map(p => `<span class="pill">${av(p, app)}${esc(p)}</span>`).join("")}</div>`;
+  // Each person with the app they were talked to on, never a neighbour's.
+  const via = r.via || {};
+  return `<div class="pills">${r.people.slice(0, 6).map(p => `<span class="pill">${av(p, via[p] || "")}${esc(p)}</span>`).join("")}</div>`;
 }
 function thumbs(ids, app) {
   if (!ids.length) return "";
@@ -526,10 +562,11 @@ function stretches(r, ri, rowLive) {
     const k = ri + ":" + si, open = stOpen(k);
     const live = rowLive && si === r.stretches.length - 1;
     const cls = ["n", si === 0 ? "first" : "", si === r.stretches.length - 1 ? "last" : ""].join(" ");
-    h += `<div class="${cls}"><div class="t">${hm(s.start)}</div><div class="r"><i class="${live ? "live" : s.minutes >= 30 ? "big" : ""}"></i></div><div class="c">
+    h += `<div class="${cls}" data-at="${[s.start, ...(s.during || []).map(x => x.start)].join(" ")}"><div class="t">${hm(s.start)}</div><div class="r"><i class="${live ? "live" : s.minutes >= 30 ? "big" : ""}"></i></div><div class="c">
       <h4 class="hd" data-st="${k}"><span class="tt">${esc(s.title)}</span><small class="${live ? "live" : ""}">${hm(s.start)} – ${live ? "now" : hm(s.end)}</small><span class="x">${open ? "⌄" : "›"}</span></h4>
       ${s.summary ? `<div class="d">${esc(s.summary)}</div>` : ""}
       ${(s.during || []).length ? `<div class="during">${s.during.map(x => `<div>${x.apps[0] ? `<img data-app="${esc(x.apps[0])}" data-alt="${esc(x.apps.slice(1).join("|"))}">` : `<span class="noic"></span>`}<em>${hm(x.start)}</em><span>${esc(x.title)}${x.summary ? `<i>${esc(x.summary)}</i>` : ""}</span></div>`).join("")}</div>` : ""}
+      ${linkLines(s.came, "From") + linkLines(s.led, "Led to")}
       ${open ? (s.low ? partBody(s) : slicesHtml(s)) : ""}
     </div></div>`;
   });

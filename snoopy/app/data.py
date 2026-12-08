@@ -242,6 +242,29 @@ def media(d: dict) -> tuple[dict[int, int], set[str]]:
     return shots, apps
 
 
+CHAT_APPS = ("Slack", "WhatsApp", "Messages", "Instagram", "Discord", "Telegram", "Mail")
+
+
+def _chat_apps(parts: list[dict], people: set[str], aliases: dict[str, str]) -> dict[str, str]:
+    """The app each person was talked to on, from the Low items that name
+    them. Each person gets their own, so a WhatsApp chat in a row that also
+    has Slack doesn't show up as Slack."""
+    from collections import Counter
+
+    from snoopy.understand import mid
+    seen: dict[str, Counter] = {}
+    for p in parts:
+        for it in p.get("low", []):
+            chats = [a for a in it.get("apps", []) if a in CHAT_APPS]
+            if not chats:
+                continue
+            for w in it.get("who", []):
+                n = mid._person(w, aliases)
+                if n in people:
+                    seen.setdefault(n, Counter())[chats[0]] += 1
+    return {n: c.most_common(1)[0][0] for n, c in seen.items()}
+
+
 def thread(conn: sqlite3.Connection, now: float, n_days: int = 3) -> dict:
     """High and Mid as one tree across days: rows (stories) with their parts
     inside, each part with what happened during it and its Low items.
@@ -260,6 +283,7 @@ def thread(conn: sqlite3.Connection, now: float, n_days: int = 3) -> dict:
             for it in json.loads(raw or "[]"):
                 items[it["id"]] = it
     rows_meta = {u: json.loads(d) for u, d in conn.execute("SELECT uid, data FROM high_rows")}
+    aliases = mid.people_map(conn)
     groups: dict[str, list[dict]] = {}
     for p in parts:
         p["low"] = sorted((items[i] for i in p["items"] if i in items), key=lambda it: it["slice"])
@@ -272,6 +296,9 @@ def thread(conn: sqlite3.Connection, now: float, n_days: int = 3) -> dict:
                                     "kind": ps[0]["kind"], "links": []}
         ps.sort(key=lambda p: p["start"])
         stretches = _nest_during(ps)
+        for st in stretches:   # a link on something small shows on the step it happened in
+            st["led"] = [*st.get("led", []), *(x for d in st["during"] for x in d.get("led", []))]
+            st["came"] = [*st.get("came", []), *(x for d in st["during"] for x in d.get("came", []))]
         fg = [p for p in ps if p["minutes"] >= 2] or ps
         day = meta.get("day") or (dt.datetime.fromtimestamp(ps[0]["start"])
                                   - dt.timedelta(hours=4)).date().isoformat()
@@ -280,12 +307,17 @@ def thread(conn: sqlite3.Connection, now: float, n_days: int = 3) -> dict:
                "kind": meta.get("kind", "doing"), "start": ps[0]["start"],
                "end": min(max(p["end"] for p in ps), meta.get("end") or 1e12),
                "last": max(p["start"] for p in fg),
-               "minutes": round(sum(p["minutes"] for p in ps)), "place": ps[0].get("place", ""),
-               "people": list(dict.fromkeys(x for p in ps for x in p.get("people", [])))[:6],
+               "minutes": round(sum((p["end"] - p["start"]) / 60 if p["kind"] == "away"
+                                    else p["minutes"] for p in ps)),   # time away is its span
+               "place": ps[0].get("place", ""),
+               # a story names its own people; older rows had everyone in their parts
+               "people": meta["people"] if "people" in meta else
+               list(dict.fromkeys(x for p in ps for x in p.get("people", [])))[:6],
                "apps": list(dict.fromkeys(x for p in ps for x in p["apps"]))[:4],
                "frames": next((p["frames"] for p in sorted(ps, key=lambda p: -p["minutes"])
                                if p["frames"]), []),
                "stretches": stretches, "links": meta.get("links", [])}
+        row["via"] = _chat_apps(ps, set(row["people"]), aliases)
         apps |= set(row["apps"]) | {x for p in ps for it in p["low"] for x in it["apps"][:1]}
         shots.update({f: 240 for f in row["frames"]})
         rows.append(row)
@@ -295,6 +327,9 @@ def thread(conn: sqlite3.Connection, now: float, n_days: int = 3) -> dict:
             t = by_uid.get(ln["to"])
             ln["title"], ln["at"] = (t["title"], t["start"]) if t else ("", 0)
         r["links"] = [ln for ln in r["links"] if ln["title"]]
+    for r in rows:
+        r["from"] = [{"title": r2["title"], "at": r2["start"], "why": ln["why"], "seen": ln["seen"]}
+                     for r2 in rows for ln in r2["links"] if ln.get("to") == r["uid"]]
     rows.sort(key=lambda r: (r["day"], r["start"]))   # by day, then in the order things happened
     along.sort(key=lambda r: r["start"])
     read, waiting = slices.progress(conn, dt.date.fromtimestamp(now))

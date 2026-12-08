@@ -119,3 +119,15 @@ class TestData:
         assert data.day_name(today, today) == "Today"
         assert data.day_name(dt.date(2026, 12, 6), today) == "Yesterday"
         assert data.day_name(dt.date(2026, 12, 3), today) == "Thursday"
+
+
+def test_each_person_gets_their_own_chat_app():
+    from snoopy.app.data import _chat_apps
+    parts = [{"low": [
+        {"who": ["Daniel Fried"], "apps": ["Claude", "Slack"]},
+        {"who": ["Mangs"], "apps": ["WhatsApp"]},
+        {"who": ["Mangs"], "apps": ["Google Chrome"]},
+        {"who": ["Daniel Fried"], "apps": ["Slack"]},
+    ]}]
+    via = _chat_apps(parts, {"Daniel", "Mangs", "Rahul"}, {"Daniel Fried": "Daniel"})
+    assert via == {"Daniel": "Slack", "Mangs": "WhatsApp"}   # Rahul has none, so no badge

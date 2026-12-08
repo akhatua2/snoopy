@@ -20,35 +20,62 @@ def test_a_day_runs_from_waking_up():
     assert [p["title"] for p in days["2026-12-07"]] == ["Asleep", "mail"]
 
 
-def test_a_row_splits_at_a_long_gap_and_links_back():
-    pid = {"P1": part(1, at(7, 16, 40), at(7, 16, 45)),
-           "P2": part(2, at(8, 0, 7), at(8, 0, 9))}
-    raw = {"rows": [{"id": "R1", "title": "Pittsburgh move", "headline": "h", "kind": "doing",
-                     "parts": ["P1", "P2"]}], "links": []}
-    rows = high.place(raw, pid)
-    assert len(rows) == 2
-    assert rows[0]["data"]["links"][0]["to"] == rows[1]["uid"]
+def test_one_story_holds_a_project_across_breaks():
+    pid = {"P1": part(1, at(8, 8, 23), at(8, 8, 55), "Slack fix"),
+           "P2": part(2, at(8, 9, 25), at(8, 10), "Group meeting"),
+           "P3": part(3, at(8, 10), at(8, 10, 10), "Branch review")}
+    raw = {"stories": [{"title": "Snoopy", "headline": "", "kind": "doing", "people": [],
+                        "parts": ["P1", "P3"]},
+                       {"title": "Fried lab", "headline": "", "kind": "doing", "people": [],
+                        "parts": ["P2"]}], "links": [], "steps": []}
+    rows = high.place_stories(raw, pid)
+    assert [[p["title"] for p in r["parts"]] for r in rows] == [["Slack fix", "Branch review"],
+                                                               ["Group meeting"]]
 
 
-def test_every_part_lands_in_a_row():
-    pid = {"P1": part(1, at(7, 10), at(7, 11)), "P2": part(2, at(7, 10, 30), at(7, 10, 35))}
-    raw = {"rows": [{"id": "R1", "title": "Snoopy", "headline": "", "kind": "doing",
-                     "parts": ["P1"]}], "links": []}
-    rows = high.place(raw, pid)
-    assert sum(len(r["parts"]) for r in rows) == 2
+def test_every_part_lands_in_exactly_one_story():
+    pid = {"P1": part(1, at(7, 10), at(7, 11)), "P2": part(2, at(7, 10, 30), at(7, 10, 35)),
+           "P3": part(3, at(7, 20), at(7, 21))}
+    raw = {"stories": [{"title": "Snoopy", "headline": "", "kind": "doing", "people": [],
+                        "parts": ["P1", "P1"]},
+                       {"title": "Again", "headline": "", "kind": "doing", "people": [],
+                        "parts": ["P1"]}], "links": [], "steps": []}
+    rows = high.place_stories(raw, pid)
+    assert [len(r["parts"]) for r in rows] == [2, 1]   # P2 joins the story it fell in, P3 alone
 
 
-def test_beats_take_consecutive_parts_in_order():
-    pid = {f"P{n}": part(n, at(7, 8 + n), at(7, 8 + n, 30), f"p{n}") for n in range(1, 7)}
-    raw = {"beats": [
-        {"first": "P4", "title": "Snoopy", "headline": "", "kind": "doing", "from": "Daniel",
-         "because": "his thread", "seen": True},
-        {"first": "P1", "title": "Daniel", "headline": "", "kind": "doing", "from": "",
-         "because": "", "seen": False}],
-        "alongside": [{"title": "Percy", "headline": "", "parts": ["P2"]}]}
-    rows = high.place_story(raw, pid)
-    beats = [r for r in rows if r["data"]["kind"] == "doing"]
-    assert [b["data"]["title"] for b in beats] == ["Daniel", "Snoopy"]
-    assert [p["title"] for p in beats[0]["parts"]] == ["p1", "p3"]
-    assert beats[0]["data"]["links"][0]["to"] == beats[1]["uid"]
-    assert sum(len(r["parts"]) for r in rows) == 6
+def test_a_story_names_only_people_its_parts_have():
+    p1 = {**part(1, at(7, 10), at(7, 11)), "people": ["Rahul", "Ayandeep Hazra"]}
+    raw = {"stories": [{"title": "Snoopy", "headline": "", "kind": "doing",
+                        "people": ["Rahul", "Daniel"], "parts": ["P1"]}], "links": [], "steps": []}
+    rows = high.place_stories(raw, {"P1": p1})
+    assert rows[0]["data"]["people"] == ["Rahul"]
+
+
+def test_links_between_stories_and_between_parts():
+    pid = {"P1": part(1, at(8, 8, 11), at(8, 8, 23), "Daniel on Slack"),
+           "P2": part(2, at(8, 8, 30), at(8, 8, 50), "Slack reply fix")}
+    raw = {"stories": [{"title": "Fried lab", "headline": "", "kind": "doing", "people": [],
+                        "parts": ["P1"]},
+                       {"title": "Snoopy", "headline": "", "kind": "doing", "people": [],
+                        "parts": ["P2"]}],
+           "links": [{"from": "fried lab", "to": "Snoopy", "why": "reply missing", "seen": True},
+                     {"from": "Snoopy", "to": "Nowhere", "why": "", "seen": False}],
+           "steps": [{"from": "P2", "to": "P1", "why": "reply missing", "seen": True}]}
+    rows = high.place_stories(raw, pid)
+    assert rows[0]["data"]["links"] == [{"to": rows[1]["uid"], "why": "reply missing", "seen": True}]
+    assert rows[1]["data"]["links"] == []
+    # put in time order, whichever way round the model gave it
+    assert pid["P1"]["led"][0]["title"] == "Slack reply fix"
+    assert pid["P2"]["came"][0]["title"] == "Daniel on Slack"
+
+
+def test_a_small_story_joins_the_one_it_sat_in():
+    pid = {"P1": {**part(1, at(8, 8, 23), at(8, 10, 20), "Snoopy fixes"), "minutes": 40},
+           "P2": {**part(2, at(8, 10, 10), at(8, 10, 14), "Data loss"), "minutes": 4}}
+    raw = {"stories": [{"title": "Snoopy", "headline": "", "kind": "doing", "people": [],
+                        "parts": ["P1"]},
+                       {"title": "Data loss", "headline": "", "kind": "doing", "people": [],
+                        "parts": ["P2"]}], "links": [], "steps": []}
+    rows = high.place_stories(raw, pid)
+    assert len(rows) == 1 and len(rows[0]["parts"]) == 2
