@@ -28,7 +28,7 @@ from snoopy.redact import redact
 log = logging.getLogger(__name__)
 
 _REPAIR_KEY = "claude_turns_repaired_v1"
-_AGENT_REPAIR_KEY = "claude_agent_turns_repaired_v1"
+_AGENT_REPAIR_KEY = "claude_agent_turns_repaired_v2"
 _REMINDER_RE = re.compile(r"<system-reminder>.*?(?:</system-reminder>|$)", re.S)
 _REPAIR_DAYS = 14
 
@@ -141,10 +141,12 @@ class ClaudeCollector(BaseCollector):
 
     def _repair_agent_turns(self) -> None:
         """One-off: subagents' transcripts read by the old parser were stored
-        under their own "agent-…" ids, their briefs as the person's turns and
-        the reminders glued to them as turns of their own. They're briefs."""
+        under their own "agent-…" ids (and a workflow's agents, under
+        "workflow-agent-…"), their briefs as the person's turns and the
+        reminders glued to them as turns of their own. They're briefs."""
         rows = self.db.query("SELECT id, content_preview FROM claude_events"
-                             " WHERE session_id LIKE 'agent-%' AND message_type = 'user'")
+                             " WHERE (session_id LIKE 'agent-%' OR session_id LIKE"
+                             " 'workflow-agent-%') AND message_type = 'user'")
         relabel, drop = [], []
         for rid, text in rows:
             words = _REMINDER_RE.sub("", text or "").strip()

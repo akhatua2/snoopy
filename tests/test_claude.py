@@ -30,6 +30,15 @@ def _write_transcript(path, entries):
 
 
 class TestParseTranscript:
+    def test_a_workflow_agents_turns_are_briefs_not_prompts(self, tmp_path):
+        transcript = tmp_path / "workflow-agent-a00114ead4e.jsonl"
+        _write_transcript(transcript, [{
+            "type": "user", "timestamp": "2026-12-05T10:00:00.000Z",
+            "message": {"role": "user", "content": "[Workflow harness] do the task"}}])
+        events, _ = parse_transcript(transcript)
+        assert [e["message_type"] for e in events] == ["agent"]
+        assert events[0]["agent_id"] == "a00114ead4e"
+
     def test_parses_user_and_assistant_messages(self, tmp_path):
         """Parse a transcript with a user message and an assistant response
         containing text + tool_use blocks. Should produce 3 events:

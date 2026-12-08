@@ -486,6 +486,19 @@ def _others(conn: sqlite3.Connection, a: float, b: float) -> list[tuple[float, s
     return out
 
 
+def _project(cwd: str | None, project_path: str | None) -> str:
+    """The folder a Claude Code session ran in. Older rows have no cwd, only
+    the transcript's folder name, which is the path with / turned into -."""
+    if cwd:
+        return cwd.rstrip("/").split("/")[-1] or "?"
+    name = (project_path or "").rstrip("/").split("/")[-1]
+    home = str(Path.home()).replace("/", "-")
+    for pre in (home + "-Desktop-", home + "-Documents-", home + "-"):
+        if name.startswith(pre):
+            return name[len(pre):] or "?"
+    return "remote" if name.startswith("ssh-") else (name or "?")
+
+
 def timeline(conn: sqlite3.Connection, a: float, b: float,
              device_note: bool = True) -> list[tuple[float, str]]:
     """Every log event in [a, b), in time order, as (ts, text). `device_note`
@@ -583,11 +596,14 @@ def timeline(conn: sqlite3.Connection, a: float, b: float,
             line += f" — {_clip(body, 600)}"
         ev.append((ts, line))
     n_asst = 0
-    for ts, kind, text, cwd in _rows(
-            conn, "SELECT timestamp, message_type, content_preview, cwd FROM claude_events"
+    for ts, kind, text, cwd, pp in _rows(
+            conn, "SELECT timestamp, message_type, content_preview, cwd, project_path"
+                  " FROM claude_events"
                   " WHERE timestamp >= ? AND timestamp < ? AND message_type IN"
-                  " ('user','assistant_text') ORDER BY timestamp", (a, b)):
-        proj = (cwd or "").rstrip("/").split("/")[-1] or "?"
+                  " ('user','assistant_text') AND coalesce(agent_id, '') = ''"
+                  " AND session_id NOT LIKE 'workflow-agent-%'"   # agents' own talk isn't yours
+                  " ORDER BY timestamp", (a, b)):
+        proj = _project(cwd, pp)
         if kind == "user":
             text = journal._clean_prompt(text)
             if text:
@@ -596,11 +612,12 @@ def timeline(conn: sqlite3.Connection, a: float, b: float,
             n_asst += 1
             ev.append((ts, f"Claude Code replied [{proj}]: {_clip(text, 160)}"))
     if not any("Claude Code" in t for _, t in ev) and _claude_in_front(ev):
-        last = _rows(conn, "SELECT timestamp, content_preview, cwd FROM claude_events"
+        last = _rows(conn, "SELECT timestamp, content_preview, cwd, project_path"
+                           " FROM claude_events"
                            " WHERE message_type = 'user' AND timestamp < ? AND timestamp > ?"
                            " ORDER BY timestamp DESC LIMIT 1", (a, a - CLAUDE_CARRY_S))
         if last and journal._clean_prompt(last[0][1]):
-            proj = (last[0][2] or "").rstrip("/").split("/")[-1] or "?"
+            proj = _project(last[0][2], last[0][3])
             ev.append((a, f"Claude Code on screen, no new messages; {owner}'s last prompt "
                           f"there, at {_hm(last[0][0])} [{proj}]: "
                           f"{_clip(journal._clean_prompt(last[0][1]), 200)}"))

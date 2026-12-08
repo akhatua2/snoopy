@@ -327,6 +327,15 @@ fn parse_transcript_impl(
         let project = parent.and_then(|p| p.to_str()).unwrap_or("").to_string();
         (stem.clone(), project, String::new())
     };
+    // A workflow's agents write their own top-level transcripts
+    // (workflow-agent-<id>.jsonl); every turn in them is a brief, never the
+    // person typing.
+    let workflow_agent = stem.starts_with("workflow-agent-");
+    let file_agent_id = if workflow_agent {
+        stem.trim_start_matches("workflow-agent-").to_string()
+    } else {
+        file_agent_id
+    };
     let mut tool_names: std::collections::HashMap<String, String> =
         std::collections::HashMap::new();
 
@@ -456,7 +465,7 @@ fn parse_transcript_impl(
                 let source = entry.get("promptSource").and_then(|v| v.as_str()).unwrap_or("");
                 let kind = if origin == "scheduled" {
                     "scheduled"
-                } else if flag("isSidechain") {
+                } else if flag("isSidechain") || workflow_agent {
                     "agent"  // a brief one agent wrote for another
                 } else if flag("isCompactSummary") || flag("isVisibleInTranscriptOnly")
                     || flag("isMeta") || source == "system" {
