@@ -29,7 +29,7 @@ import time
 import snoopy.config as config
 from snoopy import journal
 from snoopy.collectors.base import BaseCollector
-from snoopy.understand import day, notes, slices, story
+from snoopy.understand import day, mail, notes, slices, story
 from snoopy.understand.provider import get_provider
 
 log = logging.getLogger(__name__)
@@ -75,6 +75,7 @@ class Understander:
         self.relabelled_at = 0.0
         self.open_start: float | None = None
         self.failed_at = 0.0
+        self.mail_failed_at = 0.0
 
     def _image(self, path: str) -> bytes:
         if self.load_image is not None:
@@ -84,6 +85,14 @@ class Understander:
 
     def step(self, now: float) -> dict:
         done = {"notes": 0, "labels": 0, "slices": 0, "stories": 0}
+        # Sort new mail first, so slices know which emails are bulk. It calls the
+        # model too, and a failure here mustn't stop the slices.
+        if now - self.mail_failed_at >= _BACKOFF_S:
+            try:
+                done["mail"] = mail.sort(self.conn, self.provider, now)
+            except Exception as e:  # noqa: BLE001
+                self.mail_failed_at = now
+                log.warning("[understand] mail sort failed: %s", e)
         # The 5-minute slices keep their own queue and never give up (see
         # snoopy.understand.slices), so they run apart from the backoff below.
         try:

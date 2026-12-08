@@ -29,7 +29,7 @@ _VALID_TABLES = frozenset({
     "file_events", "claude_events", "network_events", "location_events",
     "notification_events", "audio_events", "message_events",
     "system_events", "app_events", "battery_events", "calendar_events",
-    "calendar_changes", "oura_daily", "mail_events", "note_events",
+    "calendar_changes", "oura_daily", "mail_events", "mail_changes", "note_events",
     "reminder_events", "zoom_events", "slack_events",
     "whatsapp_events", "page_content_events", "dock_events", "playing_events",
     "chat_messages",
@@ -333,10 +333,27 @@ CREATE TABLE IF NOT EXISTS mail_events (
     read INTEGER,
     deleted INTEGER,
     flagged INTEGER,
-    global_message_id INTEGER
+    global_message_id INTEGER,
+    body TEXT,          -- the text of the email, links dropped, clipped
+    kind TEXT,          -- personal | fact | bulk, set by understand.mail
+    note TEXT           -- for a fact: the one line worth keeping
 );
 CREATE INDEX IF NOT EXISTS idx_mail_ts ON mail_events(timestamp);
 CREATE INDEX IF NOT EXISTS idx_mail_message_id ON mail_events(message_id);
+
+-- What happened to an email after it arrived: opened, deleted, archived,
+-- junk, moved back to the inbox. exact=0 when the change was found late and
+-- its time is only when Snoopy noticed it.
+CREATE TABLE IF NOT EXISTS mail_changes (
+    id INTEGER PRIMARY KEY,
+    timestamp REAL NOT NULL,
+    global_message_id INTEGER NOT NULL,
+    change TEXT NOT NULL,
+    mailbox TEXT,
+    exact INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS idx_mail_changes_ts ON mail_changes(timestamp);
+CREATE INDEX IF NOT EXISTS idx_mail_changes_gid ON mail_changes(global_message_id);
 
 CREATE TABLE IF NOT EXISTS note_events (
     id INTEGER PRIMARY KEY,
@@ -563,6 +580,10 @@ class Database:
         if mail_cols and "global_message_id" not in mail_cols:
             conn.execute("ALTER TABLE mail_events ADD COLUMN global_message_id INTEGER")
             log.info("migrated mail_events: added global_message_id")
+        for col, typ in (("body", "TEXT"), ("kind", "TEXT"), ("note", "TEXT")):
+            if mail_cols and col not in mail_cols:
+                conn.execute(f"ALTER TABLE mail_events ADD COLUMN {col} {typ}")
+                log.info("migrated mail_events: added %s", col)
         if mail_cols:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_mail_gid ON mail_events(global_message_id)"

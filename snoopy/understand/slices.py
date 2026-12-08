@@ -9,7 +9,9 @@ you did or had going on, citing the screenshots and log lines that show it.
 An item that cites nothing from its own slice is dropped, so the context
 minutes never leak into the wrong slice.
 
-A slice with no screenshots and no logs (laptop closed, away) is marked empty
+A slice where nobody was at the Mac and nothing was sent is marked away and
+not read (see presence.py). A slice with no screenshots and no logs (laptop
+closed) is marked empty
 without a call; if something from those minutes is recorded late (a phone's
 messages syncing later), it's read after all.
 
@@ -32,10 +34,11 @@ import logging
 import re
 import sqlite3
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 
-from snoopy import journal
-from snoopy.understand import watching
+from snoopy import config, journal
+from snoopy.understand import pages, presence, watching
 from snoopy.understand.provider import ModelError
 
 log = logging.getLogger(__name__)
@@ -47,13 +50,20 @@ MAX_OWN_IMAGES = 8
 MAX_CTX_IMAGES = 2
 RETRY_BASE_S = 30 * 60    # a slice that failed waits this long, times its tries
 WORLD_RETRY_S = 5 * 60    # how often to look again while the model is unreachable
+LOG_KEEP = 400            # characters kept of each log line an item cites
+TAB_CARRY_S = 3600        # how far back to look for the tab open when a slice starts
+LINK_S = 30 * 60          # a page opened this soon after a link came in a chat came from it
+CLAUDE_CARRY_S = 2 * 3600  # how far back to look for the Claude Code exchange on screen
+MAX_PAGES = 3             # page texts passed on per slice, the latest looked at
+LEADUP_S = 6 * 3600       # when you send a message, what came before it in that chat…
+LEADUP_N = 3              # …this far back, at most this many messages
 RECHECK_S = 2 * 3600      # empty minutes this recent are checked again for late arrivals
 _STATE_KEY = "slices_world"
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS slices (
     start     REAL PRIMARY KEY,   -- epoch seconds, a multiple of 300
-    state     TEXT NOT NULL,      -- pending | done | empty
+    state     TEXT NOT NULL,      -- pending | done | empty | away
     items     TEXT,               -- JSON list, see Item
     tries     INTEGER NOT NULL DEFAULT 0,
     next_try  REAL NOT NULL DEFAULT 0,
@@ -61,7 +71,8 @@ CREATE TABLE IF NOT EXISTS slices (
     frames    INTEGER,
     logs      INTEGER,
     cost_usd  REAL,
-    done_at   REAL
+    done_at   REAL,
+    presence  TEXT                -- JSON, see presence.Presence
 );
 CREATE INDEX IF NOT EXISTS idx_slices_state ON slices(state, start);
 CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT);
@@ -114,7 +125,40 @@ is foreground, including messages and mail that arrived.
 - minutes: rough minutes of this slice it took (they may overlap for background).
 - evidence: ids of the screenshots (S1…) and log lines (L1…) that show it.
 - Leave out mail, notifications and messages that only arrived and weren't \
-opened, read on screen or answered (promotions, newsletters, receipts).
+opened, read on screen or answered (promotions, newsletters, receipts). Mail \
+on screen for only a few seconds before it was deleted was only glanced at; \
+leave it out too unless it mattered. Long time on screen, or coming back to \
+an email several times, means it mattered.
+- A chat line "on screen, sent earlier" was already in the chat when \
+{owner} opened it: {owner} read it then, nobody sent it then.
+- Lines marked "earlier in this chat" came before this slice and only show \
+what {owner}'s message answers: use them to say what it was about (a number \
+replying to a reminder confirms it), never write an item for them alone. A \
+short-code sender is the company its texts name.
+- Mail's window title names the email on screen ("Subject — Sender"). \
+Reading an email for half a minute or more is something {owner} did: give it \
+its own item, even when other work was going on.
+- When Mail's unread count falls fast and emails that came in since are \
+listed as later deleted or archived, {owner} cleared them then: say so, \
+naming a few and how many.
+- "mail opened" lines are emails {owner} opened: mention each one, even a \
+newsletter, in one item if several were opened together.
+- Browser tab lines say which page was in front, and are the only record of \
+it when the window title is blank: name the page. When a tab line says the \
+link came from someone's message, say so ("opened the Reddit post Sourabh sent").
+- When the logs only show which window was open, say that plainly ("Had \
+Daniel Fried's Slack DM open, typing little"). Never pad with "used", \
+"worked with", "continued using" or "kept in the foreground".
+- A show or video that stops playing was paused or left, not finished: say \
+it ended only when the logs show the end (credits, the next episode starting).
+- Name a call by who was on it, never by a room code or link.
+- When Presence says the Mac moved a kilometre or more while {owner} used \
+it, {owner} was working on the move, in a car or train: say so in the item \
+("while riding from Mountain View to Santa Clara").
+- Presence says how much {owner} touched the Mac in this slice. With little \
+or no input, the screen was mostly unattended: don't write that {owner} read, \
+checked or viewed what appeared on it. Messages {owner} sent still count \
+(they may come from the phone), and so does a call or a show playing.
 - continues: if the item carries on an item of the previous slice, that \
 item's number; else null. Don't restate the previous slice: write what is new \
 in these minutes (a new detail, what was decided, how it ended).
@@ -136,6 +180,7 @@ Logs:
 {ctx_logs}
 
 == THIS SLICE: {span} ==
+Presence: {presence}
 Screenshots:{shots}
 Logs:
 {logs}"""
@@ -156,10 +201,13 @@ class Item:
     minutes: float
     frames: list[int]  # screenshot ids it cites
     continues: str | None
+    logs: list = field(default_factory=list)   # [ts, text] of the log lines it cites
 
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA_SQL)
+    if "presence" not in {r[1] for r in conn.execute("PRAGMA table_info(slices)")}:
+        conn.execute("ALTER TABLE slices ADD COLUMN presence TEXT")
 
 
 def floor(ts: float) -> float:
@@ -192,33 +240,288 @@ def _rows(conn, sql, args):
         return []
 
 
+def mail_on_screen(conn: sqlite3.Connection, subject: str | None,
+                   until: float) -> tuple[float, int] | None:
+    """How long an email was shown in Mail up to a moment, and in how many
+    separate looks (a gap of over a minute starts a new one). Mail's window
+    title names the selected email ("Subject — Sender (Mailbox)"). None when
+    the window log never showed it, which isn't the same as zero."""
+    if not subject:
+        return None
+    rows = _rows(conn, "SELECT timestamp, duration_s FROM window_events WHERE app_name = 'Mail'"
+                       " AND window_title LIKE ? AND timestamp < ? AND timestamp > ?"
+                       " ORDER BY timestamp",
+                 (subject.replace("%", "") + " — %", until + 60, until - 3 * 86400))
+    if not rows:
+        return None
+    total, looks, end = 0.0, 0, None
+    for ts, dur in rows:
+        if end is None or ts - end > 60:
+            looks += 1
+        total += dur or 0
+        end = ts + (dur or 0)
+    return total, looks
+
+
+def _day_shifted(conn, app, chat, who, text, sent: float) -> bool:
+    """The same message stored again a whole number of days later. Slack
+    labels times "Yesterday at 5:51 PM", and a label read after midnight but
+    drawn before it lands a day late."""
+    shifts = [sent - k * 86400 for k in range(1, 8)]
+    return bool(_rows(conn, "SELECT 1 FROM chat_messages WHERE sent_at IN"
+                            f" ({','.join('?' * len(shifts))}) AND app = ? AND chat = ?"
+                            " AND coalesce(sender, '') = coalesce(?, '') AND text = ? LIMIT 1",
+                      (*shifts, app, chat, who, text)))
+
+
+def _there_when_opened(conn, app, chat, seen: float) -> bool:
+    """A message with no time of its own (Instagram shows few) was stored
+    when it was first seen. If that was the first look at the chat in ten
+    minutes, it was already there when the chat was opened, not sent then."""
+    return not _rows(conn, "SELECT 1 FROM chat_messages WHERE app = ? AND chat = ?"
+                           " AND timestamp < ? AND timestamp >= ? LIMIT 1",
+                     (app, chat, seen, seen - 600))
+
+
+def _badge(v) -> int:
+    try:
+        return int(v or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _mail_badge(conn, a: float, b: float) -> list[tuple[float, str]]:
+    """Mail's unread count on the Dock falling fast means emails were cleared.
+    Emails deleted before deletions were timed (exact = 0) get tied to the
+    drop that cleared them: unread since Mail last showed none, gone after."""
+    rows = _rows(conn, "SELECT timestamp, badge_value, prev_badge_value FROM dock_events"
+                       " WHERE app_name = 'Mail' AND timestamp >= ? AND timestamp < ?"
+                       " ORDER BY timestamp", (a, b))
+    if not rows:
+        return []
+    hi = max(_badge(r[2]) for r in rows)
+    lo = _badge(rows[-1][1])
+    if hi - lo < 2:
+        return []
+    t1, t2 = rows[0][0], rows[-1][0]
+    out = [(t1, f"Mail's unread count on the Dock fell from {hi} to {lo} "
+                f"between {_hm(t1)} and {_hm(t2)}")]
+    zero = _rows(conn, "SELECT max(timestamp) FROM dock_events WHERE app_name = 'Mail'"
+                       " AND timestamp < ? AND coalesce(badge_value, '') IN ('', '0')", (t1,))
+    t0 = zero[0][0] if zero and zero[0][0] else t1 - 86400
+    gone = _rows(conn, "SELECT m.subject, m.sender, c.change FROM mail_events m"
+                       " JOIN mail_changes c ON c.global_message_id = m.global_message_id"
+                       " WHERE m.timestamp > ? AND m.timestamp <= ? AND m.is_from_me = 0"
+                       " AND c.change IN ('deleted', 'archived') AND c.exact = 0"
+                       " AND NOT EXISTS (SELECT 1 FROM mail_changes o WHERE o.change = 'opened'"
+                       "   AND o.global_message_id = m.global_message_id AND o.timestamp < ?)"
+                       " GROUP BY m.id ORDER BY m.timestamp", (t0, t2, t1))
+    if gone:
+        names = "; ".join(f"{_clip(subj or '', 50)} ({_clip(snd or '', 25)})"
+                          for subj, snd, _ in gone[:15])
+        more = f"; and {len(gone) - 15} more" if len(gone) > 15 else ""
+        out.append((t1, f"emails that came in unread since Mail last showed none and were "
+                        f"later found deleted or archived, exact time not recorded "
+                        f"({len(gone)}): {names}{more}"))
+    return out
+
+
+def _claude_in_front(ev: list[tuple[float, str]]) -> bool:
+    """Was the Claude app in front for a minute or more of the slice?"""
+    secs = 0
+    for _, t in ev:
+        w = re.match(r"^window: Claude \| .* — (\d+)s in front", t)
+        if w:
+            secs += int(w.group(1))
+    return secs >= 60
+
+
+def _tab(url: str, title: str) -> str:
+    u = (url or "").split("://", 1)[-1]
+    return f"{_clip(title or '', 80)} ({_clip(u, 90)})" if title else _clip(u, 90)
+
+
+def _tabs(conn: sqlite3.Connection, a: float, b: float) -> list[tuple[float, str]]:
+    """The browser tabs you went to, and the one already open when the slice
+    began. Window titles can come up blank (Chrome often reports none), and
+    then this is the only record of which page was in front."""
+    out, prev = [], None
+    before = _rows(conn, "SELECT timestamp, url, title FROM browser_events WHERE timestamp < ?"
+                         " AND timestamp >= ? ORDER BY timestamp DESC LIMIT 1",
+                   (a, a - TAB_CARRY_S))
+    if before:
+        prev = before[0][1]
+        out.append((a, f"browser tab already open: {_tab(before[0][1], before[0][2])}"))
+    sent = _links_sent(conn, a - LINK_S, b)
+    for ts, url, title in _rows(conn, "SELECT timestamp, url, title FROM browser_events"
+                                      " WHERE timestamp >= ? AND timestamp < ?"
+                                      " ORDER BY timestamp", (a, b)):
+        if url != prev:
+            bare = (url or "").split("://", 1)[-1].rstrip("/")
+            src = next((f" (a link {who} sent at {_hm(t)})" for t, who, link in sent
+                        if t <= ts and bare and bare == link), "")
+            out.append((ts, f"browser tab: {_tab(url, title)}{src}"))
+        prev = url
+    return out
+
+
+_URL = re.compile(r"https?://(\S+)")
+
+
+def _links_sent(conn, a: float, b: float) -> list[tuple[float, str, str]]:
+    """Links that came in a message in [a, b), as (ts, who sent it, link
+    without the scheme), so a page opened from a chat says where it came from."""
+    out = []
+    for ts, who, text in (
+            _rows(conn, "SELECT timestamp, CASE WHEN is_from_me THEN 'you' ELSE"
+                        " coalesce(nullif(contact, ''), chat_name) END, content_preview"
+                        " FROM message_events WHERE timestamp >= ? AND timestamp < ?"
+                        " AND content_preview LIKE '%http%'", (a, b))
+            + _rows(conn, "SELECT coalesce(sent_at, timestamp), CASE WHEN from_me THEN 'you'"
+                          " ELSE sender END, text FROM chat_messages"
+                          " WHERE coalesce(sent_at, timestamp) >= ?"
+                          " AND coalesce(sent_at, timestamp) < ? AND text LIKE '%http%'",
+                    (a, b))):
+        for m in _URL.finditer(text or ""):
+            out.append((ts, who or "someone", m.group(1).rstrip("/.,)")))
+    return out
+
+
+# Notifications from these apps are already in the log another way (the
+# message, mail and chat collectors), or are the Mac talking to itself.
+_NOTIF_SEEN = ("com.apple.mobilesms", "com.apple.mail", "com.tinyspeck.slackmacgap",
+               "com.anthropic.claudefordesktop", "com.apple.scripteditor2",
+               "com.apple.controlcenter", "_system_center_")
+_SECRET = re.compile(r"^\S{16,}$")     # one long unbroken token: a key, code or password
+
+
+def _others(conn: sqlite3.Connection, a: float, b: float) -> list[tuple[float, str]]:
+    """Copying, notifications, calendar edits, terminal commands, apps opened
+    and files changed."""
+    out: list[tuple[float, str]] = []
+    for ts, text, app in _rows(conn, "SELECT timestamp, content_text, source_app"
+                                     " FROM clipboard_events WHERE timestamp >= ?"
+                                     " AND timestamp < ? AND content_type = 'text/plain'",
+                               (a, b)):
+        text = " ".join((text or "").split())
+        if text and not _SECRET.match(text) and not text.startswith("{"):
+            out.append((ts, f"copied in {(app or '?').lstrip(chr(0x200e))}: {_clip(text, 200)}"))
+    for ts, app, text in _rows(conn, "SELECT timestamp, app_name, content_preview"
+                                     " FROM notification_events WHERE timestamp >= ?"
+                                     " AND timestamp < ?", (a, b)):
+        if text and not (app or "").startswith(_NOTIF_SEEN):
+            name = (app or "?").rsplit(".", 1)[-1]
+            out.append((ts, f"notification from {name}: {_clip(text, 160)}"))
+    for ts, title, change, fname, new in _rows(
+            conn, "SELECT timestamp, title, change_type, field_name, new_value"
+                  " FROM calendar_changes WHERE timestamp >= ? AND timestamp < ?", (a, b)):
+        what = f"{fname} now {_clip(new or '', 60)}" if fname else ""
+        out.append((ts, f"calendar event {change}: {title} {what}".rstrip()))
+    for ts, cmd in _rows(conn, "SELECT timestamp, command FROM shell_events"
+                               " WHERE timestamp >= ? AND timestamp < ?", (a, b)):
+        out.append((ts, f"ran in the terminal: {_clip(cmd, 120)}"))
+    for ts, app in _rows(conn, "SELECT timestamp, app_name FROM app_events"
+                               " WHERE event_type = 'launch' AND timestamp >= ? AND timestamp < ?",
+                         (a, b)):
+        out.append((ts, f"opened the app {app}"))
+    files = _rows(conn, "SELECT min(timestamp), file_path FROM file_events WHERE timestamp >= ?"
+                        " AND timestamp < ? AND file_path NOT LIKE '%/.git/%'"
+                        " GROUP BY file_path ORDER BY count(*) DESC", (a, b))
+    if files:
+        home = str(Path.home())
+        names = ", ".join(f.replace(home, "~") for _, f in files[:6])
+        more = f" and {len(files) - 6} more" if len(files) > 6 else ""
+        out.append((files[0][0], f"files changed: {names}{more}"))
+    return out
+
+
 def timeline(conn: sqlite3.Connection, a: float, b: float) -> list[tuple[float, str]]:
     """Every log event in [a, b), in time order, as (ts, text)."""
     owner = journal._owner()
     ev: list[tuple[float, str]] = []
     for ts, app, title, dur, act in _rows(
             conn, "SELECT timestamp, app_name, window_title, duration_s, active_s"
-                  " FROM window_events WHERE timestamp < ? AND timestamp + duration_s > ?"
-                  " ORDER BY timestamp", (b, a)):
+                  " FROM window_events WHERE timestamp < ? AND timestamp > ?"
+                  " AND timestamp + duration_s > ? ORDER BY timestamp",
+            (b, a - presence.LONGEST_ROW_S, a)):
         s, e = max(ts, a), min(ts + (dur or 0), b)
         share = (act or 0) * ((e - s) / dur) if dur else 0
         ev.append((s, f"window: {app} | {_clip(title, 70)} — {round(e - s)}s in front, "
                       f"{round(share)}s with your input"))
-    for ts, app, chat, who, text, mine in _rows(
-            conn, "SELECT coalesce(sent_at, timestamp), app, chat, sender, text, from_me"
-                  " FROM chat_messages WHERE coalesce(sent_at, timestamp) >= ?"
+    earlier: set[tuple] = set()   # threads already given their lead-up
+    for ts, app, chat, who, text, mine, sent in _rows(
+            conn, "SELECT coalesce(sent_at, timestamp), app, chat, sender, text, from_me,"
+                  " sent_at FROM chat_messages WHERE coalesce(sent_at, timestamp) >= ?"
                   " AND coalesce(sent_at, timestamp) < ?", (a, b)):
+        if sent is not None and _day_shifted(conn, app, chat, who, text, sent):
+            continue
+        if sent is None and _there_when_opened(conn, app, chat, ts):
+            ev.append((ts, f"{app} chat [{chat}] on screen, sent earlier at a time not "
+                           f"shown: {owner if mine else who}: {_clip(text, 200)}"))
+            continue
+        if mine and (app, chat) not in earlier:
+            earlier.add((app, chat))
+            for ets, ewho, etext, emine in _rows(
+                    conn, "SELECT coalesce(sent_at, timestamp), sender, text, from_me"
+                          " FROM chat_messages WHERE app = ? AND chat = ?"
+                          " AND coalesce(sent_at, timestamp) < ?"
+                          " AND coalesce(sent_at, timestamp) > ?"
+                          " ORDER BY coalesce(sent_at, timestamp) DESC LIMIT ?",
+                    (app, chat, a, a - LEADUP_S, LEADUP_N)):
+                ev.append((ets, f"(earlier in this {app} chat, {_hm(ets)}) [{chat}] "
+                                f"{owner if emine else ewho}: {_clip(etext, 200)}"))
         ev.append((ts, f"{app} chat [{chat}] {owner if mine else who}: {_clip(text, 200)}"))
     for ts, contact, mine, text, chat in _rows(
             conn, "SELECT timestamp, contact, is_from_me, content_preview, chat_name"
                   " FROM message_events WHERE timestamp >= ? AND timestamp < ?", (a, b)):
+        key = ("imessage", chat or contact)
+        if mine and key not in earlier:
+            earlier.add(key)
+            for ets, emine, etext in _rows(
+                    conn, "SELECT timestamp, is_from_me, content_preview FROM message_events"
+                          " WHERE coalesce(nullif(chat_name, ''), contact) = ? AND timestamp < ?"
+                          " AND timestamp > ? ORDER BY timestamp DESC LIMIT ?",
+                    (chat or contact, a, a - LEADUP_S, LEADUP_N)):
+                ev.append((ets, f"(earlier in this iMessage chat, {_hm(ets)}) "
+                                f"[{chat or contact}] {owner if emine else contact}: "
+                                f"{_clip(etext, 200)}"))
         ev.append((ts, f"iMessage [{chat or contact}] {owner if mine else contact}: "
                        f"{_clip(text, 200)}"))
-    for ts, sender, subj, mine in _rows(
-            conn, "SELECT timestamp, sender, subject, is_from_me FROM mail_events"
-                  " WHERE timestamp >= ? AND timestamp < ?", (a, b)):
-        ev.append((ts, f"mail {'sent' if mine else 'arrived from ' + _clip(sender, 40)}: "
-                       f"{_clip(subj, 100)}"))
+    for ts, sender, subj, mine, kind, note, body, fate in _rows(
+            conn, "SELECT timestamp, sender, subject, is_from_me, kind, note, body,"
+                  " (SELECT group_concat(change) FROM mail_changes c"
+                  "  WHERE c.global_message_id = m.global_message_id)"
+                  " FROM mail_events m WHERE timestamp >= ? AND timestamp < ?", (a, b)):
+        changes = (fate or "").split(",")
+        if mine:
+            text = f" — {_clip(body, 400)}" if body else ""
+            ev.append((ts, f"mail sent by {owner}: {_clip(subj, 100)}{text}"))
+        elif kind == "bulk" and "opened" not in changes:
+            continue   # newsletters and promotions nobody opened aren't part of the day
+        elif kind == "fact":
+            ev.append((ts, f"mail arrived, a record: {_clip(note or subj, 160)}"))
+        else:
+            later = ""
+            if fate and "opened" not in changes and ("deleted" in changes or "junk" in changes):
+                later = " (later deleted without being opened)"
+            opened = "opened" in changes   # unopened mail sends no text to the model
+            text = f" — {_clip(body, 300)}" if kind == "personal" and body and opened else ""
+            ev.append((ts, f"mail arrived from {_clip(sender, 40)}: "
+                           f"{_clip(subj, 100)}{later}{text}"))
+    for ts, change, sender, subj, body in _rows(
+            conn, "SELECT c.timestamp, c.change, m.sender, m.subject, m.body FROM mail_changes c"
+                  " JOIN mail_events m ON m.global_message_id = c.global_message_id"
+                  " WHERE c.exact = 1 AND c.timestamp >= ? AND c.timestamp < ?"
+                  " GROUP BY c.id", (a, b)):
+        line = f"mail {change}: {_clip(subj, 100)} (from {_clip(sender, 40)})"
+        seen = mail_on_screen(conn, subj, ts)
+        if seen is not None:
+            secs, looks = seen
+            line += (f", after {round(secs)}s on screen"
+                     + (f" over {looks} separate looks" if looks > 1 else ""))
+        if change == "opened" and body:
+            line += f" — {_clip(body, 600)}"
+        ev.append((ts, line))
     n_asst = 0
     for ts, kind, text, cwd in _rows(
             conn, "SELECT timestamp, message_type, content_preview, cwd FROM claude_events"
@@ -232,20 +535,47 @@ def timeline(conn: sqlite3.Connection, a: float, b: float) -> list[tuple[float, 
         elif n_asst < 4:
             n_asst += 1
             ev.append((ts, f"Claude Code replied [{proj}]: {_clip(text, 160)}"))
+    if not any("Claude Code" in t for _, t in ev) and _claude_in_front(ev):
+        last = _rows(conn, "SELECT timestamp, content_preview, cwd FROM claude_events"
+                           " WHERE message_type = 'user' AND timestamp < ? AND timestamp > ?"
+                           " ORDER BY timestamp DESC LIMIT 1", (a, a - CLAUDE_CARRY_S))
+        if last and journal._clean_prompt(last[0][1]):
+            proj = (last[0][2] or "").rstrip("/").split("/")[-1] or "?"
+            ev.append((a, f"Claude Code on screen, no new messages; {owner}'s last prompt "
+                          f"there, at {_hm(last[0][0])} [{proj}]: "
+                          f"{_clip(journal._clean_prompt(last[0][1]), 200)}"))
     for ts, term in _rows(conn, "SELECT timestamp, term FROM search_events"
                                 " WHERE timestamp >= ? AND timestamp < ?", (a, b)):
         ev.append((ts, f"searched: {term}"))
-    seen = None
+    ev += _tabs(conn, a, b)
+    ev += _others(conn, a, b)
+    ev += _mail_badge(conn, a, b)
+    seen, calls, last = None, set(), {}
+    names = {n for n in config.USER_NAMES} | {owner}
     for ts, url, content in _rows(
             conn, "SELECT timestamp, url, content FROM page_content_events"
                   " WHERE timestamp >= ? AND timestamp < ? ORDER BY timestamp", (a, b)):
-        try:
-            p = watching.playing(url, json.loads(content or "[]"))
-        except ValueError:
-            p = None
+        items = pages.items_of(content)
+        p = watching.playing(url, items)
         if p and p != seen:
             seen = p
             ev.append((ts, f"browser player page shows playing: {p}"))
+        people = pages.meet_people(url, items, names)
+        if people is not None:
+            key = tuple(people)
+            if key not in calls:
+                calls.add(key)
+                if people:
+                    ev.append((ts, "on a Google Meet call with " + ", ".join(people)))
+                else:
+                    alone = "everyone else had left" if len(calls) > 1 else "nobody else in it yet"
+                    ev.append((ts, "on a Google Meet call, " + alone))
+            continue
+        last[(url or "").split("#")[0]] = (ts, items)   # the latest look at each page
+    for url, (ts, items) in sorted(last.items(), key=lambda kv: kv[1][0])[-MAX_PAGES:]:
+        text = pages.excerpt(items)
+        if text:
+            ev.append((ts, f"page text of {_clip(url, 80)}: {text}"))
     for ts, title, dur in _rows(
             conn, "SELECT timestamp, window_title, duration_s FROM playing_events"
                   " WHERE timestamp >= ? AND timestamp < ?", (a, b)):
@@ -275,11 +605,13 @@ class Request:
     images: list[bytes]
     shot_ids: dict[str, int]   # "S3" -> frame id
     log_ids: set[str]          # "L1", …
+    log_lines: dict            # "L1" -> (ts, text)
     n_frames: int
     n_logs: int
 
 
-def build(conn: sqlite3.Connection, a: float, prev: list[Item], load_image) -> Request:
+def build(conn: sqlite3.Connection, a: float, prev: list[Item], load_image,
+          pres: presence.Presence | None = None) -> Request:
     b = a + SLICE_S
     images: list[bytes] = []
     ctx_shots = ""
@@ -300,12 +632,13 @@ def build(conn: sqlite3.Connection, a: float, prev: list[Item], load_image) -> R
         "  (none: nothing happened, or this is the first slice)"
     prompt = PROMPT.format(
         owner=journal._owner(), span=f"{_hm(a)}–{_hm(b)}", prev=prev_txt,
+        presence=(pres or presence.measure(conn, a)).line(),
         ctx_shots=ctx_shots or " none", ctx_logs=ctx_logs or "  none",
         shots=shots or " none",
         logs="\n".join(f"  L{i} {_fmt(ts)} {t}" for i, (ts, t) in enumerate(logs, 1))
         or "  none")
-    return Request(prompt, images, shot_ids, {f"L{i}" for i in range(1, len(logs) + 1)},
-                   len(own), len(logs))
+    lines = {f"L{i}": (ts, t) for i, (ts, t) in enumerate(logs, 1)}
+    return Request(prompt, images, shot_ids, set(lines), lines, len(own), len(logs))
 
 
 def parse(a: float, raw: dict, req: Request, prev: list[Item]) -> list[Item]:
@@ -326,8 +659,46 @@ def parse(a: float, raw: dict, req: Request, prev: list[Item]) -> list[Item]:
                         apps=[x for x in it.get("apps", []) if x][:6],
                         background=it.get("attention") == "background",
                         minutes=max(0.0, min(5.0, float(it.get("minutes") or 0))),
-                        frames=sorted(own), continues=cont))
+                        frames=sorted(own), continues=cont,
+                        logs=[[req.log_lines[e][0], _clip(req.log_lines[e][1], LOG_KEEP)]
+                              for e in sorted(ev & req.log_ids,
+                                              key=lambda e: req.log_lines[e][0])]))
+    _adopt(out, req)
     return out
+
+
+_WIN = re.compile(r"^window: (?P<app>[^|]+?) \| ")
+
+
+def _thread(text: str) -> str | None:
+    """'iMessage [Sourabh Daroji]' from a chat line, so lines of one thread stay together."""
+    i = text.find("] ")
+    return text[:i + 1] if " [" in text[:i + 1] else None
+
+
+def _adopt(items: list[Item], req: Request) -> None:
+    """Every log line of the slice ends up under some item, so Mid and High
+    get all of it, not just the lines the model chose to cite. An uncited
+    line goes to the item that cites its thread or names its app, or else to
+    the item whose evidence is nearest in time. The "earlier in this chat"
+    lead-up isn't this slice's, and stays out."""
+    if not items:
+        return
+    cited = {tuple(lg) for it in items for lg in it.logs}
+    for ts, text in req.log_lines.values():
+        line = [ts, _clip(text, LOG_KEEP)]
+        if tuple(line) in cited or text.startswith("("):
+            continue
+        th, w = _thread(text), _WIN.match(text)
+        home = next((it for it in items if th and any(_thread(lg[1]) == th for lg in it.logs)),
+                    None)
+        if home is None and w:
+            home = next((it for it in items if w["app"] in it.apps), None)
+        if home is None:
+            home = min(items, key=lambda it: min((abs(lg[0] - ts) for lg in it.logs),
+                                                 default=float("inf")))
+        home.logs = sorted(home.logs + [line], key=lambda lg: lg[0])
+        cited.add(tuple(line))
 
 
 def _to_json(items: list[Item]) -> str:
@@ -358,9 +729,11 @@ def enqueue(conn: sqlite3.Connection, now: float) -> int:
     conn.executemany("INSERT OR IGNORE INTO slices (start, state) VALUES (?, 'pending')", new)
     # Things can be recorded late (a phone's messages syncing after the
     # fact): recent minutes marked empty are looked at again.
-    reopened = [(a,) for (a,) in conn.execute(
-        "SELECT start FROM slices WHERE state = 'empty' AND start >= ?", (now - RECHECK_S,))
-        if any(has_activity(conn, a, a + SLICE_S))]
+    reopened = [(a,) for (a, st) in conn.execute(
+        "SELECT start, state FROM slices WHERE state IN ('empty', 'away') AND start >= ?",
+        (now - RECHECK_S,)).fetchall()
+        if (st == "empty" and any(has_activity(conn, a, a + SLICE_S)))
+        or (st == "away" and not presence.skip(conn, a))]
     conn.executemany("UPDATE slices SET state = 'pending', next_try = 0 WHERE start = ?",
                      reopened)
     conn.commit()
@@ -398,14 +771,23 @@ def read_slice(conn: sqlite3.Connection, provider, a: float, now: float, load_im
     """Read one slice. Returns "done", "empty" or "retry"; raises WorldDown
     when the model can't be reached at all."""
     n_frames, n_logs = has_activity(conn, a, a + SLICE_S)
+    pres = presence.measure(conn, a)
     if not n_frames and not n_logs:
         conn.execute("UPDATE slices SET state = 'empty', items = '[]', frames = 0, logs = 0,"
-                     " done_at = ?, error = NULL WHERE start = ?", (now, a))
+                     " done_at = ?, error = NULL, presence = ? WHERE start = ?",
+                     (now, pres.to_json(), a))
         conn.commit()
         return "empty"
+    if presence.skip(conn, a, pres):
+        # Nobody at the Mac and nothing sent: whatever arrived wasn't read.
+        conn.execute("UPDATE slices SET state = 'away', items = '[]', frames = ?, logs = ?,"
+                     " done_at = ?, error = NULL, presence = ? WHERE start = ?",
+                     (n_frames, n_logs, now, pres.to_json(), a))
+        conn.commit()
+        return "away"
     prev = previous_items(conn, a)
     try:
-        req = build(conn, a, prev, load_image)
+        req = build(conn, a, prev, load_image, pres)
     except OSError as e:  # a screenshot that can't be read: try without it later
         return _retry(conn, a, now, f"image: {e}")
     try:
@@ -419,9 +801,9 @@ def read_slice(conn: sqlite3.Connection, provider, a: float, now: float, load_im
     items = parse(a, raw, req, prev)
     usage = getattr(provider, "last_usage", None)
     conn.execute("UPDATE slices SET state = 'done', items = ?, frames = ?, logs = ?,"
-                 " cost_usd = ?, done_at = ?, error = NULL WHERE start = ?",
+                 " cost_usd = ?, done_at = ?, error = NULL, presence = ? WHERE start = ?",
                  (_to_json(items), req.n_frames, req.n_logs,
-                  getattr(usage, "cost_usd", None), now, a))
+                  getattr(usage, "cost_usd", None), now, pres.to_json(), a))
     conn.commit()
     return "done"
 

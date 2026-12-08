@@ -5,9 +5,16 @@ Opened read-only in place (WAL snapshot); no copy.
 
 First run: seeds with the last N days of emails (configurable via MAIL_SEED_DAYS).
 Subsequent runs: incremental via ROWID watermark, deduped on global_message_id.
+
+Each pass also looks at the last few days of mail and logs what happened to
+each email after it arrived (opened, deleted, archived, junk) to mail_changes,
+so the journal can tell an email read from one deleted at a glance.
 """
 
+import email
+import html
 import logging
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -22,6 +29,7 @@ log = logging.getLogger(__name__)
 
 _MAIL_BASE = Path("~/Library/Mail").expanduser()
 _CONTENT_PREVIEW_LEN = 100_000
+_BODY_LEN = 3000
 
 _QUERY_COLUMNS = """
     m.ROWID, m.date_received, m.read, m.deleted, m.flagged,
@@ -65,10 +73,79 @@ def _mailbox_name_from_url(url: str | None) -> str:
     return unquote(parts[-1]) if parts else ""
 
 
-def _is_sent(mailbox_name: str) -> int:
-    """Heuristic: is this a sent-mail folder?"""
+_TRACK_DAYS = 3
+_RANK = {"trash": 4, "junk": 3, "inbox": 2, "archive": 1}
+_CHANGE = {"trash": "deleted", "junk": "junk", "archive": "archived", "inbox": "moved to inbox"}
+
+
+def place_of(mailbox_name: str) -> str | None:
+    """Which kind of mailbox this is, or None for sent mail, drafts and labels."""
     lower = mailbox_name.lower()
-    return 1 if ("sent" in lower) else 0
+    if "trash" in lower or "deleted" in lower:
+        return "trash"
+    if "spam" in lower or "junk" in lower:
+        return "junk"
+    if lower == "inbox":
+        return "inbox"
+    if "archive" in lower or lower == "all mail":
+        return "archive"
+    return None
+
+
+def _emlx_path(rowid: int, url: str | None) -> Path | None:
+    """Where Mail keeps one email's file. Mail splits files into folders by the
+    digits of rowid // 1000, reversed (395846 -> Data/5/9/3/Messages)."""
+    if not url or "://" not in url:
+        return None
+    rest = url.split("://", 1)[1]
+    account, _, mbox = rest.partition("/")
+    parts = [unquote(p) + ".mbox" for p in mbox.split("/") if p]
+    if not parts:
+        return None
+    digits = "/".join(reversed(str(rowid // 1000))) if rowid >= 1000 else ""
+    sub = f"Data/{digits}/Messages" if digits else "Data/Messages"
+    for base in _MAIL_BASE.glob(f"V*/{account}"):
+        for name in (f"{rowid}.emlx", f"{rowid}.partial.emlx"):
+            for p in base.joinpath(*parts).glob(f"*/{sub}/{name}"):
+                return p
+    return None
+
+
+def body_text(path: Path) -> str:
+    """The readable text of an .emlx file: plain text if there is some, else
+    the HTML with tags, styles and links taken out."""
+    try:
+        raw = path.read_bytes()
+        i = raw.index(b"\n")              # first line is the message's byte count,
+        raw = raw[i + 1:i + 1 + int(raw[:i])]   # and Mail's own plist follows it
+        msg = email.message_from_bytes(raw)
+    except (OSError, ValueError):
+        return ""
+    plain = html_part = ""
+    for part in msg.walk():
+        ctype = part.get_content_type()
+        if ctype not in ("text/plain", "text/html"):
+            continue
+        try:
+            text = part.get_payload(decode=True).decode(
+                part.get_content_charset() or "utf-8", "replace")
+        except (AttributeError, LookupError):
+            continue
+        if ctype == "text/plain" and not plain:
+            plain = text
+        elif ctype == "text/html" and not html_part:
+            html_part = text
+    text = plain or html.unescape(re.sub(r"<[^>]+>", " ", re.sub(
+        r"(?is)<(style|script)\b.*?</\1>", " ", html_part)))
+    text = re.sub(r"<?https?://\S+>?", "", text)
+    return re.sub(r"\s+", " ", text).strip()[:_BODY_LEN]
+
+
+def _is_sent(mailbox_name: str) -> int:
+    """Heuristic: is this a sent-mail folder? The Outbox holds what you just
+    sent until the server takes it."""
+    lower = mailbox_name.lower()
+    return 1 if ("sent" in lower or "outbox" in lower) else 0
 
 
 class MailCollector(BaseCollector):
@@ -81,6 +158,8 @@ class MailCollector(BaseCollector):
         if saved is not None:
             self._last_id = int(saved)
         self._permission_warned = False
+        # global_message_id -> (place, last viewed) as of the previous pass
+        self._state: dict[int, tuple[str | None, float]] = {}
 
     def collect(self) -> None:
         idx_path = _find_envelope_index()
@@ -100,9 +179,11 @@ class MailCollector(BaseCollector):
 
         try:
             mailbox_map = {}
+            self._urls: dict[int, str] = {}
             try:
                 for rowid, url in conn.execute("SELECT ROWID, url FROM mailboxes"):
                     mailbox_map[rowid] = _mailbox_name_from_url(url)
+                    self._urls[rowid] = url
             except sqlite3.OperationalError:
                 pass
 
@@ -121,6 +202,10 @@ class MailCollector(BaseCollector):
                 params,
             )
             events, skipped = self._rows_to_events(cur, mailbox_map)
+            events += self._changes(conn, mailbox_map, gid_col)
+            if gid_col != "NULL":
+                self._fill_ids(conn)
+                self._fill_bodies(conn)
 
             first_run = self._last_id is None
             if events:
@@ -139,6 +224,118 @@ class MailCollector(BaseCollector):
             self.soft_error(f"Mail DB read failed, will retry: {e}")
         finally:
             conn.close()
+
+    def _changes(self, conn, mailbox_map: dict[int, str], gid_col: str) -> list[Event]:
+        """Compare every recent email's mailbox and last-viewed time with the
+        previous pass and log what changed. An email can sit in several
+        mailboxes at once (Gmail labels); trash wins, then junk, inbox, archive."""
+        if gid_col == "NULL":
+            return []
+        now = time.time()
+        cur: dict[int, tuple[str | None, float, str]] = {}
+        for gid, mbox, viewed in conn.execute(
+                "SELECT m.global_message_id, m.mailbox, m.date_last_viewed FROM messages m"
+                " WHERE m.date_received >= ? AND m.global_message_id IS NOT NULL",
+                (now - _TRACK_DAYS * 86400,)):
+            name = mailbox_map.get(mbox, "")
+            place = place_of(name)
+            p0, v0, n0 = cur.get(gid, (None, 0.0, ""))
+            if _RANK.get(place or "", 0) > _RANK.get(p0 or "", 0):
+                p0, n0 = place, name
+            cur[gid] = (p0, max(v0, viewed or 0.0), n0)
+
+        events: list[Event] = []
+        cols = ["timestamp", "global_message_id", "change", "mailbox", "exact"]
+        for gid, (place, viewed, name) in cur.items():
+            known = self._state.get(gid)
+            exact = known is not None
+            if known is None:
+                known = self._stored_state(gid)
+            if known is None:
+                # Stored before Mail's ids were kept, or not stored yet: take
+                # it as it is now and log what changes from here on.
+                self._state[gid] = (place, viewed)
+                continue
+            place0, viewed0 = known
+            if viewed and viewed > viewed0 + 60:
+                events.append(Event(table="mail_changes", columns=cols,
+                                    values=(viewed, gid, "opened", name, 1)))
+            if place and place != place0:
+                events.append(Event(table="mail_changes", columns=cols,
+                                    values=(now, gid, _CHANGE[place], name, int(exact))))
+            self._state[gid] = (place or place0, max(viewed, viewed0))
+        return events
+
+    def _stored_state(self, gid: int) -> tuple[str | None, float] | None:
+        """An email's place and last view as the database last recorded them."""
+        rows = self.db.query(
+            "SELECT mailbox FROM mail_events WHERE global_message_id = ? LIMIT 1", (gid,))
+        if not rows:
+            return None
+        place = place_of(rows[0][0] or "")
+        viewed = 0.0
+        for change, name, ts in self.db.query(
+                "SELECT change, mailbox, timestamp FROM mail_changes"
+                " WHERE global_message_id = ? ORDER BY timestamp", (gid,)):
+            if change == "opened":
+                viewed = max(viewed, ts)
+            else:
+                place = place_of(name or "") or place
+        return place, viewed
+
+    def _fill_ids(self, conn) -> None:
+        """Emails stored before Mail's ids were kept can't be followed: find
+        their id by arrival time and subject. The next pass then logs the
+        last time each was opened, which Mail still remembers."""
+        todo = self.db.query(
+            "SELECT id, timestamp, subject FROM mail_events WHERE global_message_id IS NULL"
+            " AND timestamp > ?", (time.time() - _TRACK_DAYS * 86400,))
+        rows = []
+        for rid, ts, subject in todo:
+            got = conn.execute(
+                "SELECT m.global_message_id FROM messages m"
+                " LEFT JOIN subjects s ON m.subject = s.ROWID WHERE m.date_received = ?"
+                " AND coalesce(s.subject, '') = ? AND m.global_message_id IS NOT NULL LIMIT 1",
+                (ts, subject or "")).fetchone()
+            if got and not self.db.exists(
+                    "SELECT 1 FROM mail_events WHERE global_message_id = ?", (got[0],)):
+                rows.append((got[0], rid))
+                self._state.pop(got[0], None)   # let the next pass log its last view
+        if rows:
+            self.db.executemany(
+                "UPDATE mail_events SET global_message_id = ? WHERE id = ?", rows)
+
+    def _fill_bodies(self, conn, limit: int = 40) -> None:
+        """Emails stored before bodies were kept, or whose file wasn't
+        downloaded yet at arrival: find them where they are now and fill in
+        their text. A few each pass, newest first."""
+        todo = self.db.query(
+            "SELECT id, global_message_id, timestamp, subject FROM mail_events"
+            " WHERE body IS NULL AND timestamp > ?"
+            " ORDER BY timestamp DESC LIMIT ?", (time.time() - 7 * 86400, limit))
+        rows = []
+        for rid, gid, ts, subject in todo:
+            if gid is not None:
+                found = conn.execute("SELECT ROWID, mailbox FROM messages"
+                                     " WHERE global_message_id = ?", (gid,)).fetchall()
+            else:   # stored before Mail's ids were kept: match arrival time and subject
+                found = conn.execute(
+                    "SELECT m.ROWID, m.mailbox FROM messages m"
+                    " LEFT JOIN subjects s ON m.subject = s.ROWID"
+                    " WHERE m.date_received = ? AND coalesce(s.subject, '') = ?",
+                    (ts, subject or "")).fetchall()
+            text = ""
+            for rowid, mbox in found:
+                text = self._body(rowid, mbox) or ""
+                if text:
+                    break
+            rows.append((text, rid))   # "" marks looked-for and not there
+        if rows:
+            self.db.executemany("UPDATE mail_events SET body = ? WHERE id = ?", rows)
+
+    def _body(self, rowid: int, mailbox_id: int) -> str | None:
+        path = _emlx_path(rowid, getattr(self, "_urls", {}).get(mailbox_id))
+        return (body_text(path) or None) if path else None
 
     def _already_stored(self, gid, ts, sender, subject) -> bool:
         """Mail re-indexes mailboxes and moves assign new ROWIDs, so the same
@@ -174,9 +371,10 @@ class MailCollector(BaseCollector):
                 table="mail_events",
                 columns=["timestamp", "message_id", "mailbox", "sender", "subject",
                          "content_preview", "is_from_me", "read", "deleted", "flagged",
-                         "global_message_id"],
+                         "global_message_id", "body"],
                 values=(ts, rowid, mailbox_name, sender, subject,
                         subject[:_CONTENT_PREVIEW_LEN], _is_sent(mailbox_name),
-                        read or 0, deleted or 0, flagged or 0, gid),
+                        read or 0, deleted or 0, flagged or 0, gid,
+                        self._body(rowid, mailbox_id)),
             ))
         return events, skipped
