@@ -31,7 +31,7 @@ _VALID_TABLES = frozenset({
     "system_events", "app_events", "battery_events", "calendar_events",
     "calendar_changes", "oura_daily", "mail_events", "note_events",
     "reminder_events", "zoom_events", "slack_events",
-    "whatsapp_events", "page_content_events", "dock_events",
+    "whatsapp_events", "page_content_events", "dock_events", "playing_events",
     "screen_frames", "screen_notes", "model_calls",
     "collector_state", "daemon_health",
 })
@@ -359,6 +359,19 @@ CREATE TABLE IF NOT EXISTS reminder_events (
 );
 CREATE INDEX IF NOT EXISTS idx_reminder_ts ON reminder_events(timestamp);
 CREATE INDEX IF NOT EXISTS idx_reminder_uid ON reminder_events(reminder_uid);
+
+-- Browser pages making sound (🔊 on the window), in front or not: one row
+-- per continuous stretch, written in pieces like window_events.
+CREATE TABLE IF NOT EXISTS playing_events (
+    id INTEGER PRIMARY KEY,
+    timestamp REAL NOT NULL,
+    app_name TEXT,
+    bundle_id TEXT,
+    window_title TEXT,
+    url TEXT,
+    duration_s REAL
+);
+CREATE INDEX IF NOT EXISTS idx_playing_ts ON playing_events(timestamp);
 
 CREATE TABLE IF NOT EXISTS zoom_events (
     id INTEGER PRIMARY KEY,

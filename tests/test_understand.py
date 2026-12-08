@@ -529,3 +529,72 @@ class TestCost:
         assert [(r[0], r[1], r[2]) for r in rows] == [("screen_note", 1, 0),
                                                       ("session_label", 1, 1)]
         assert rows[0][5] == pytest.approx((1000 * 0.10 + 100 * 0.50) / 1e6)
+
+
+# ── playing in the background ───────────────────────────────────────────
+
+def playing(conn, ts, dur, title, url="https://www.hulu.com/watch/abc"):
+    conn.execute("INSERT INTO playing_events (timestamp, app_name, bundle_id, window_title, "
+                 "url, duration_s) VALUES (?, 'Google Chrome', 'com.google.Chrome', ?, ?, ?)",
+                 (ts, title, url, dur))
+
+
+def page(conn, ts, url, title, texts):
+    conn.execute("INSERT INTO page_content_events (timestamp, url, domain, title, content) "
+                 "VALUES (?, ?, 'www.hulu.com', ?, ?)",
+                 (ts, url, title, json.dumps([{"text": t, "type": "text"} for t in texts])))
+
+
+def test_a_movie_behind_your_work_is_its_own_watching_thread(conn):
+    conn.execute("INSERT INTO claude_events (timestamp, session_id, message_type, cwd, "
+                 "content_preview) VALUES (?, 's1', 'user', '/Users/x/snoopy', 'fix it')",
+                 (T0 + 10,))
+    window(conn, T0, "Claude", 3600, title="Claude")
+    page(conn, T0 + 60, "https://www.hulu.com/watch/abc", "Hulu | Watch",
+         ["Hulu", "Percy Jackson and the Olympians", "S3 E2", "-", "An Old Dead Friend"])
+    for i in range(20):  # 40 minutes, written in 2-minute pieces
+        playing(conn, T0 + 600 + 120 * i, 120, "Hulu | Watch")
+    threads = {t.key: t for t in day.build_threads(conn, T0 - 60, T0 + 4000)}
+    watch = threads["web:Hulu | Watch"]
+    assert (watch.kind, round(watch.active_s)) == ("watching", 2400)
+    assert any("40 of 40 min with another window in front" in x for x in watch.evidence)
+    assert round(threads["work:snoopy"].active_s) == 3600  # the work keeps its time
+
+
+def test_a_movie_in_front_counts_once(conn):
+    window(conn, T0, "Google Chrome", 1200, title="Hulu | Watch")
+    page(conn, T0 + 5, "https://www.hulu.com/watch/abc", "Hulu | Watch",
+         ["Percy Jackson and the Olympians", "S3 E2"])
+    for i in range(10):
+        playing(conn, T0 + 120 * i, 120, "Hulu | Watch")
+    (t,) = day.build_threads(conn, T0 - 60, T0 + 1300)
+    assert (t.key, t.name, round(t.active_s)) == \
+        ("web:Hulu | Watch", "Percy Jackson and the Olympians S3 E2", 1200)
+    assert not any("in front" in x for x in t.evidence)
+
+
+def test_watch_names_come_from_the_title_when_it_says():
+    logs = type("L", (), {"pages": [], "title_domain": {}})()
+    assert day._watch_name(logs, "Lo-fi beats to study to - YouTube", "", 0) == \
+        "Lo-fi beats to study to"
+    assert day._watch_name(logs, "Watch Drishyam 2 (Hindi) | Prime Video", "", 0) == \
+        "Watch Drishyam 2 (Hindi)"
+    assert day._watch_name(logs, "Hulu | Watch", "https://www.hulu.com/watch/x", 0) == \
+        "Hulu | Watch"  # nothing better to go on
+
+
+def test_background_playing_doesnt_take_now(conn):
+    window(conn, T0, "Claude", 1800, title="Claude")
+    for i in range(15):
+        playing(conn, T0 + 120 * i, 120, "Hulu | Watch")
+    eps = day.build_episodes(conn, T0 - 60, T0 + 1900)
+    (w,) = [e for e in eps if e.kind == "watching"]
+    assert w.behind_s == pytest.approx(w.active_s)
+
+
+def test_a_show_in_front_is_named_from_its_page(conn):
+    window(conn, T0, "Google Chrome", 600, title="Hulu | Watch")
+    page(conn, T0 + 5, "https://www.hulu.com/watch/abc", "Hulu | Watch",
+         ["Percy Jackson and the Olympians", "S3 E2"])
+    (t,) = day.build_threads(conn, T0 - 60, T0 + 700)
+    assert (t.kind, t.name) == ("watching", "Percy Jackson and the Olympians S3 E2")
