@@ -74,6 +74,14 @@ class TestWatermarks:
         db.set_watermark("browser", "12345", time.time())
         assert db.get_watermark("browser") == "12345"
 
+    def test_forget_run_statuses_of_removed_collectors(self, db):
+        for name in ("run:window", "run:wifi", "window"):
+            db.set_watermark(name, "{}", time.time())
+        db.forget_run_statuses({"window"})
+        assert db.get_watermark("run:wifi") is None   # removed collector: gone
+        assert db.get_watermark("run:window") == "{}"
+        assert db.get_watermark("window") == "{}"     # real watermarks untouched
+
     def test_upsert_overwrites(self, db):
         db.set_watermark("browser", "100", time.time())
         db.set_watermark("browser", "200", time.time())
