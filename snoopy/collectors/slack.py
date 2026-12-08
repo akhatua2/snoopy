@@ -22,13 +22,15 @@ from AppKit import NSWorkspace
 
 import snoopy.config as config
 from snoopy.buffer import Event
-from snoopy.collectors import permissions
+from snoopy.collectors import chats, permissions
 from snoopy.collectors.base import BaseCollector
+from snoopy.redact import redact_values
 
 log = logging.getLogger(__name__)
 
 _SLACK_BUNDLE = "com.tinyspeck.slackmacgap"
 _REFETCH_S = 10  # seconds between AX scrapes while Slack stays focused
+_BACKFILL_KEY = "slack_chat_messages_v2"  # v2: without "APP" / "replied to a thread:" badges
 
 
 def _slack_is_frontmost() -> bool:
@@ -68,6 +70,29 @@ class SlackCollector(BaseCollector):
         self._last_snapshot_key: str | None = None
         self._was_frontmost: bool = False
         self._last_fetch_ts: float = 0
+        if not self.db.exists("SELECT 1 FROM schema_meta WHERE key = ?", (_BACKFILL_KEY,)):
+            self._backfill()
+
+    def _backfill(self) -> None:
+        """Store each message of the snapshots taken before chat_messages
+        existed, once."""
+        # Rebuilt from the snapshots: v1 kept badges in the text, so a reply
+        # also sent to the channel was stored twice.
+        self.db.executemany("DELETE FROM chat_messages WHERE app = ?", [("slack",)])
+        rows = []
+        for ts, ws, chat, msgs in self.db.query(
+                "SELECT timestamp, workspace, channel_name, messages FROM slack_events"
+                " ORDER BY timestamp"):
+            try:
+                data = {"workspace": ws, "channel_name": chat, "messages": json.loads(msgs)}
+            except (TypeError, json.JSONDecodeError):
+                continue
+            rows += [redact_values(ev.values) for ev in chats.slack_messages(data, ts)]
+        if rows:
+            self.db.batch_insert("chat_messages", chats.COLUMNS, rows)
+        self.db.executemany("INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)",
+                            [(_BACKFILL_KEY, str(time.time()))])
+        log.info("[slack] stored %d messages from earlier snapshots", len(rows))
 
     def _emit(self, data: dict) -> None:
         """Emit a slack_events row if the visible state changed."""
@@ -82,6 +107,8 @@ class SlackCollector(BaseCollector):
             return
         self._last_snapshot_key = key
 
+        seen = time.time()
+        self.buffer.push_many(chats.slack_messages(data, seen))
         self.buffer.push(Event(
             table="slack_events",
             columns=[
@@ -89,7 +116,7 @@ class SlackCollector(BaseCollector):
                 "messages", "unread",
             ],
             values=(
-                time.time(),
+                seen,
                 data.get("workspace", ""),
                 data.get("channel_name", ""),
                 json.dumps(messages),

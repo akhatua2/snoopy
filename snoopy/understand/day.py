@@ -34,6 +34,7 @@ from pathlib import Path
 
 import snoopy.config as config
 from snoopy import journal
+from snoopy.understand import watching
 
 EPISODE_GAP_S = 5 * 60      # a pause longer than this ends an episode
 DETOUR_MAX_S = 5 * 60       # a side trip shorter than this can join a thread
@@ -56,6 +57,7 @@ THUMB_PX = 360              # long side of the kept copy of a shown screenshot
 ROWS_RELABEL_S = config.SESSION_RELABEL_S
 
 _CODE_APPS = {"Claude", "Code", "Cursor", "iTerm2", "Terminal", "Ghostty", "Warp"}
+_CLAUDE_TITLE_RE = re.compile(r" - Claude(?: Code)?$")  # "<session> - Claude Code"
 _SITTING_RE = re.compile(r"@\d\d:\d\d$")   # the "@15:47" of a later sitting's key
 _BROWSER_APPS = {"chrome": "Google Chrome", "safari": "Safari", "arc": "Arc",
                  "firefox": "Firefox", "brave": "Brave Browser", "edge": "Microsoft Edge"}
@@ -281,13 +283,21 @@ class _Logs:
                                 ORDER BY timestamp""")
         except sqlite3.OperationalError:
             self.playing = []
-        self.title_domain = {}
+        # Claude sessions by title, most recent last (so it wins): the
+        # window says which one is open by its title.
+        self.sessions = {t: (cwd, pp) for t, cwd, pp in conn.execute(
+            "SELECT title, cwd, project_path FROM claude_sessions "
+            "WHERE title IS NOT NULL ORDER BY last_ts")}
+        self.title_domain: dict[str, str] = {}
         for _ts, url, title, _d, _b in self.visits:
             if title and url:
                 self.title_domain[_clean_title(title)] = _domain(url)
         for _ts, _url, domain, title, _c in self.pages:
             if title:
                 self.title_domain[_clean_title(title)] = domain or ""
+        # Also by the title as _watch_name reads it, without direction marks.
+        for title, domain in list(self.title_domain.items()):
+            self.title_domain.setdefault(_plain(title), domain)
 
     def person(self, raw: str) -> str:
         raw = (raw or "").strip()
@@ -429,6 +439,11 @@ def _subject(logs: _Logs, app: str, title: str, ts: float) -> tuple[str, str, st
             return f"slack:{ws}/{name}", "channel", f"#{name} ({ws})", "Slack"
         return "app:Slack", "other", "Slack", "Slack"
     if app in _CODE_APPS:
+        session = _CLAUDE_TITLE_RE.sub("", title or "")
+        if session != (title or "") and session in logs.sessions:
+            cwd, ppath = logs.sessions[session]
+            proj = _project(cwd, session, ppath)
+            return f"work:{proj}", "work", proj, "Claude"
         recent = [p for p in logs.prompts if ts - 15 * 60 <= p[0] <= ts + 60]
         if recent:
             _t, _sid, cwd, stitle, _c, _m, ppath = recent[-1]
@@ -498,7 +513,42 @@ def _show(logs: _Logs, title: str) -> str:
     show = _VIDEO_TITLE_RE.sub("", t)
     if show != t or logs.title_domain.get(title, "") in _VIDEO_SITES:
         return show[:80]
+    if _address_site(t) in _VIDEO_SITES:  # a player page with no title (HBO Max)
+        return t[:80]
     return ""
+
+
+_PLAYER_NEAR_S = 30 * 60  # a player page this close in time shows the same thing
+_SITE_NAMES = {"hbomax.com": "HBO Max", "max.com": "HBO Max", "netflix.com": "Netflix",
+               "hulu.com": "Hulu", "primevideo.com": "Prime Video", "disneyplus.com": "Disney+",
+               "peacocktv.com": "Peacock"}
+
+
+def _stream_site(domain: str) -> str:
+    """The streaming service a domain belongs to ("HBO Max" for
+    play.hbomax.com), or ""."""
+    d = (domain or "").lower()
+    return next((n for k, n in _SITE_NAMES.items() if d == k or d.endswith("." + k)), "")
+_BROWSE_PAGES = {"Home", "Browse", "Search", "My List", "My Stuff", "TV Shows", "Movies"}
+
+
+def _plain(title: str) -> str:
+    """A title without direction marks and no-break spaces ("⁨Home⁩ • HBO Max")."""
+    return re.sub(r"[\u2068\u2069]", "", title).replace("\xa0", " ").strip()
+
+
+# Chrome shows a page's address when the page has no title of its own:
+# "hbomax.com/video/watch/699a…9-".
+_ADDRESS_TITLE_RE = re.compile(r"^((?:[\w-]+\.)+[a-z]{2,})/\S*$")
+
+
+def _address_site(title: str) -> str:
+    """The site, as "www.hbomax.com", when a title is only an address."""
+    m = _ADDRESS_TITLE_RE.match(title or "")
+    if not m:
+        return ""
+    host = m[1].lower()
+    return host if host.count(".") > 1 else f"www.{host}"
 
 
 _SEASON_EP_RE = re.compile(r"^S\d+\s?E\d+$", re.I)
@@ -506,24 +556,47 @@ _TITLE_SPLIT_RE = re.compile(r"\s+(?:\||-|–|—|•|·)\s+")
 
 
 def _watch_name(logs: _Logs, title: str, url: str, ts: float) -> str:
-    """What was playing, on any site: the tab title when it says (a YouTube
-    video, "Show | Netflix"), else the page's own text when the title is
-    only the site ("Hulu | Watch"): the first real line, with "S3 E2"."""
+    """What was playing, on any site. The player page names it best (show,
+    season, episode; see watching.py); else the tab title when it says
+    ("Show | Netflix"), else the page's first real line."""
     t = _clean_title(title)
     if t.endswith(" - YouTube"):
         return t[:-10][:80]
-    t = re.sub(r"[\u2068\u2069]", "", t).replace("\xa0", " ").strip()
-    show = _VIDEO_TITLE_RE.sub("", t)
-    if show != t:
-        return show[:80]  # "The Iron Throne • HBO Max"
-    if any(len(part.split()) >= 2 for part in _TITLE_SPLIT_RE.split(t)):
-        return t[:80]
-    words = {w.lower() for w in re.findall(r"\w+", t)}
+    t = _plain(t)
+    site = _address_site(t)
+    address = t.split("…")[0] if site else ""
+
     def same(r) -> bool:  # the page by its address, or by its title from the window log
         if url:
             return bool(r[1]) and r[1].split("?")[0] == url.split("?")[0]
-        return _clean_title(r[3] or "") == t
-    page = min((r for r in logs.pages if same(r)), key=lambda r: abs(r[0] - ts), default=None)
+        if address:  # the title is the page's (shortened) address
+            return address in (r[1] or "")
+        return _plain(_clean_title(r[3] or "")) == t
+    pages = sorted((r for r in logs.pages if same(r)), key=lambda r: abs(r[0] - ts))
+    # The nearest snapshot that names what plays: some catch only an ad or
+    # the controls.
+    for r in pages:
+        if abs(r[0] - ts) > _PLAYER_NEAR_S:
+            break
+        if named := watching.playing(r[1], _json_list(r[4])):
+            return named[:80]
+    if named := watching.from_title(t):  # "Game of Thrones, Season 5 Episode 4, …"
+        return named[:80]
+    page = pages[0] if pages else None
+    stream = next((n for d in (site, page[2] if page is not None else "",
+                               logs.title_domain.get(t, "")) if (n := _stream_site(d))), "")
+    show = _VIDEO_TITLE_RE.sub("", t)
+    if show != t and show not in _BROWSE_PAGES:
+        return show[:80]  # "The Iron Throne • HBO Max"
+    if stream:
+        # A streaming site whose page doesn't say what plays (an ad, the
+        # home page): the site, not a stray line off the page.
+        return stream
+    if site:
+        return site
+    if any(len(part.split()) >= 2 for part in _TITLE_SPLIT_RE.split(t)):
+        return t[:80]
+    words = {w.lower() for w in re.findall(r"\w+", t)}
     if page is not None:
         items = [x.get("text", "").strip() for x in _json_list(page[4])
                  if x.get("type") == "text"]

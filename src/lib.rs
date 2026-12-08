@@ -275,6 +275,22 @@ fn tool_result_text(block: &serde_json::Value) -> String {
     }
 }
 
+/// The app can glue `<system-reminder>…</system-reminder>` blocks onto what
+/// the person typed; keep only their words.
+fn strip_reminders(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find("<system-reminder>") {
+        out.push_str(&rest[..i]);
+        match rest[i..].find("</system-reminder>") {
+            Some(j) => rest = &rest[i + j + "</system-reminder>".len()..],
+            None => { rest = ""; break; }
+        }
+    }
+    out.push_str(rest);
+    out.trim().to_string()
+}
+
 fn parse_transcript_impl(
     path: &str,
     since_offset: u64,
@@ -421,7 +437,7 @@ fn parse_transcript_impl(
                         });
                     }
                 }
-                let content = extract_content(msg);
+                let content = strip_reminders(&extract_content(msg));
                 let trimmed_content = content.trim();
                 if trimmed_content.is_empty() {
                     continue;
@@ -431,10 +447,27 @@ fn parse_transcript_impl(
                    trimmed_content.starts_with("This session is being continued") {
                     continue;
                 }
+                // Who wrote the turn: the transcript says. A scheduled wake-up
+                // is kept, apart from what the person typed; text the app adds
+                // (reminders, skill text, other sessions' messages, compaction
+                // summaries) is no one's turn. Older transcripts don't say.
+                let flag = |k: &str| entry.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+                let origin = entry.get("turnOrigin").and_then(|v| v.as_str()).unwrap_or("");
+                let source = entry.get("promptSource").and_then(|v| v.as_str()).unwrap_or("");
+                let kind = if origin == "scheduled" {
+                    "scheduled"
+                } else if flag("isSidechain") {
+                    "agent"  // a brief one agent wrote for another
+                } else if flag("isCompactSummary") || flag("isVisibleInTranscriptOnly")
+                    || flag("isMeta") || source == "system" {
+                    continue;
+                } else {
+                    "user"
+                };
                 events.push(TranscriptEvent {
                     timestamp: ts,
                     session_id: session_id.clone(),
-                    message_type: "user".to_string(),
+                    message_type: kind.to_string(),
                     content_preview: truncate_str(&content, preview_len).to_string(),
                     project_path: project_path.clone(),
                     cwd: cwd.clone(),
