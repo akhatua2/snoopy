@@ -28,7 +28,7 @@ from snoopy.buffer import Event
 from snoopy.collectors import permissions
 from snoopy.collectors.base import BaseCollector
 from snoopy.collectors.system import _input_idle_s, _is_screen_locked, display_asleep
-from snoopy.screen import sck
+from snoopy.screen import sck, streaming
 from snoopy.screen.policy import Policy
 from snoopy.screen.privacy import PrivateWindows, Rect, Win, hidden_rects, intersect, paint
 
@@ -68,6 +68,7 @@ class _Shot:
     app: str
     bundle: str
     title: str
+    players: list[streaming.Candidate]  # visible windows that may be playing Netflix or Hulu
 
 
 class ScreenCollector(BaseCollector):
@@ -82,6 +83,7 @@ class ScreenCollector(BaseCollector):
             hourly_cap=config.SCREEN_HOURLY_CAP, present_s=config.SCREEN_PRESENT_S,
             idle_max_s=config.SCREEN_IDLE_MAX_S)
         self._private = PrivateWindows()
+        self._artwork = streaming.Artwork()
         self._bundles: dict[int, str] = {}
         self._leave: _Shot | None = None
         self._next_prune = 0.0
@@ -189,7 +191,8 @@ class ScreenCollector(BaseCollector):
                 hidden += hidden_rects(after, late, rect)
             shot = _Shot(now, trigger, display.displayID(), rect, img, hidden,
                          top.owner if top else "", top.bundle if top else "",
-                         top.title if top else "")
+                         top.title if top else "",
+                         streaming.candidates(windows, private, rect))
             sig = sck.signature(img)
             keep = self._policy.decide(key, sig, now, trigger, _cells_under(banners, rect),
                                        input_age=float("inf") if not_focused else idle)
@@ -262,6 +265,18 @@ class ScreenCollector(BaseCollector):
     # ── storage ────────────────────────────────────────────────────────
     def _store(self, shot: _Shot) -> None:
         img = shot.image
+        if shot.players:
+            # Copy-protected video captures as a black box: put the show's
+            # artwork there. Never lose the frame over it.
+            try:
+                t0 = time.perf_counter()
+                img, n = streaming.cover(img, shot.display_rect,
+                                         sck.size(img)[0] / shot.display_rect[2],
+                                         shot.players, self._artwork)
+                self._trace(f"artwork: {n} video area(s) filled in "
+                            f"{(time.perf_counter() - t0) * 1000:.0f} ms")
+            except Exception:
+                log.exception("[screen] artwork fill failed")
         if shot.hidden:
             img = paint(img, shot.hidden, sck.size(img)[0] / shot.display_rect[2])
         day = dt.datetime.fromtimestamp(shot.ts)
