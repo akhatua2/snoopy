@@ -277,6 +277,18 @@ def mail_on_screen(conn: sqlite3.Connection, subject: str | None,
     return total, looks
 
 
+def _wifi(conn, a: float, b: float) -> list[tuple[float, str]]:
+    """Joining and leaving Wi-Fi networks in [a, b)."""
+    out = []
+    for ts, ssid, hotspot in _rows(conn, "SELECT timestamp, ssid, hotspot FROM wifi_events"
+                                         " WHERE timestamp >= ? AND timestamp < ?", (a, b)):
+        if ssid:
+            out.append((ts, f"Wi-Fi joined: {ssid}" + (" (a phone's hotspot)" if hotspot else "")))
+        else:
+            out.append((ts, "Wi-Fi: no network"))
+    return out
+
+
 _GIT_DID = {"commit": "committed", "amend": "amended a commit", "merge": "merged",
             "pull": "pulled", "rebase": "finished a rebase", "cherry-pick": "cherry-picked",
             "revert": "reverted"}
@@ -670,6 +682,7 @@ def timeline(conn: sqlite3.Connection, a: float, b: float,
                                 " WHERE timestamp >= ? AND timestamp < ?", (a, b)):
         ev.append((ts, f"searched: {term}"))
     ev += _git(conn, a, b)
+    ev += _wifi(conn, a, b)
     ev += _tabs(conn, a, b)
     ev += _others(conn, a, b)
     ev += _mail_badge(conn, a, b)

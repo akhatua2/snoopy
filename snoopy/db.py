@@ -110,11 +110,13 @@ CREATE TABLE IF NOT EXISTS shell_events (
 );
 CREATE INDEX IF NOT EXISTS idx_shell_ts ON shell_events(timestamp);
 
+-- The Wi-Fi network, stored when it changes ('' = none).
 CREATE TABLE IF NOT EXISTS wifi_events (
     id INTEGER PRIMARY KEY,
     timestamp REAL NOT NULL,
     ssid TEXT,
-    bssid TEXT
+    bssid TEXT,
+    hotspot INTEGER          -- 1 when the network is a phone's hotspot
 );
 CREATE INDEX IF NOT EXISTS idx_wifi_ts ON wifi_events(timestamp);
 
@@ -572,6 +574,10 @@ class Database:
             if name not in existing:
                 conn.execute(f"ALTER TABLE location_events ADD COLUMN {col}")
                 log.info("migrated location_events: added %s", name)
+
+        wifi_cols = {row[1] for row in conn.execute("PRAGMA table_info(wifi_events)")}
+        if wifi_cols and "hotspot" not in wifi_cols:
+            conn.execute("ALTER TABLE wifi_events ADD COLUMN hotspot INTEGER")
 
         cur = conn.execute("PRAGMA table_info(window_events)")
         window_cols = {row[1] for row in cur.fetchall()}

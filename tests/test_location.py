@@ -82,3 +82,27 @@ class TestLocationCollector:
             collector.collect()
         buf.flush()
         assert db.count("location_events") == 0
+
+    def test_wifi_stored_when_it_changes(self, collector, buf, db, monkeypatch):
+        monkeypatch.setattr(loc_mod, "router", lambda: "172.20.10.1")
+        answers = [{**_FIX, "wifi": w} for w in ("Home Net", "Home Net", "Phone", "")]
+        answers.append(_FIX)                  # an older helper says nothing about Wi-Fi
+        for n, fix in enumerate(answers):
+            _helper_writes(monkeypatch, fix)
+            loc_mod.subprocess.run.n = n * 10   # each answer a newer file
+            collector.collect()
+        buf.flush()
+        rows = db._ensure_conn().execute(
+            "SELECT ssid, hotspot FROM wifi_events ORDER BY id").fetchall()
+        assert rows == [("Home Net", 1), ("Phone", 1), ("", 0)]
+
+
+def test_wifi_lines(tmp_path):
+    import sqlite3
+    from snoopy.understand import slices
+    with Database(tmp_path / "t.db") as d:
+        d.batch_insert("wifi_events", ["timestamp", "ssid", "hotspot"],
+                       [(10.0, "Cafe", 0), (20.0, "Phone", 1), (30.0, "", 0)])
+    conn = sqlite3.connect(tmp_path / "t.db")
+    assert [t for _, t in slices._wifi(conn, 0, 100)] == [
+        "Wi-Fi joined: Cafe", "Wi-Fi joined: Phone (a phone's hotspot)", "Wi-Fi: no network"]

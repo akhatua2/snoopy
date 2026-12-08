@@ -10,17 +10,25 @@
 //    "accuracy": …, "address": …, "locality": …, "admin_area": …, "country": …}
 //   {"status": "denied"}       Location Services is off or Snoopy isn't allowed
 //   {"status": "unavailable"}  no fix within the time limit
+// Unless denied, it also says which Wi-Fi network the Mac is on ("wifi",
+// empty when none), which macOS tells only an app allowed Location.
 //
 // Build (ad-hoc signed so macOS can remember the permission):
 //   swiftc -O location_helper.swift -o LocationHelper.app/Contents/MacOS/location_helper
 //   codesign -s - --force LocationHelper.app
 
 import CoreLocation
+import CoreWLAN
 import Foundation
 
 let outPath = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : nil
 
-func finish(_ result: [String: Any]) -> Never {
+func finish(_ given: [String: Any]) -> Never {
+    var result = given
+    if (result["status"] as? String) != "denied" {
+        let wifi = CWWiFiClient.shared().interface()
+        result["wifi"] = (wifi?.powerOn() ?? false) ? (wifi?.ssid() ?? "") : ""
+    }
     let data = (try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]))
         ?? Data("{}".utf8)
     if let path = outPath {

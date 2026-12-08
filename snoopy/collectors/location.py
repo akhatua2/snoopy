@@ -9,6 +9,7 @@ quits. A refused permission is reported so the panel can say so.
 import json
 import logging
 import os
+import re
 import subprocess
 import time
 
@@ -55,6 +56,21 @@ def _fetch(helper_app: str, out_path: str) -> dict | None:
     return None
 
 
+# An iPhone's Personal Hotspot hands out 172.20.10.x with itself at .1.
+_HOTSPOT_ROUTERS = {"172.20.10.1"}
+
+
+def router() -> str:
+    """The default gateway's address, which needs no permission to read."""
+    try:
+        out = subprocess.run(["route", "-n", "get", "default"], capture_output=True,
+                             text=True, timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    m = re.search(r"gateway:\s*(\S+)", out)
+    return m.group(1) if m else ""
+
+
 class LocationCollector(BaseCollector):
     name = "location"
     interval = config.LOCATION_INTERVAL
@@ -62,6 +78,20 @@ class LocationCollector(BaseCollector):
     def setup(self) -> None:
         self._helper = str(config.LOCATION_HELPER)
         self._out = str(config.LOCATION_OUT)
+        last = self.db.query("SELECT ssid FROM wifi_events ORDER BY timestamp DESC LIMIT 1")
+        self._wifi: str | None = last[0][0] if last else None
+
+    def _note_wifi(self, fix: dict) -> None:
+        """Store the network when it changes. Older helpers don't say."""
+        if "wifi" not in fix:
+            return
+        ssid = fix.get("wifi") or ""
+        if ssid == self._wifi:
+            return
+        self._wifi = ssid
+        hotspot = int(bool(ssid) and router() in _HOTSPOT_ROUTERS)
+        self.buffer.push(Event(table="wifi_events", columns=["timestamp", "ssid", "hotspot"],
+                               values=(time.time(), ssid, hotspot)))
 
     def collect(self) -> None:
         fix = _fetch(self._helper, self._out)
@@ -69,6 +99,7 @@ class LocationCollector(BaseCollector):
             return
         status = fix.get("status")
         permissions.note("Location Services", "Snoopy Location", status != "denied")
+        self._note_wifi(fix)
         if status != "ok":
             return
         try:
