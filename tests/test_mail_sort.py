@@ -88,11 +88,8 @@ def test_sort_and_what_the_reader_sees(conn):
     assert any("Opened promo" in t for t in lines)       # opened bulk stays
 
 
-def test_only_opened_mail_sends_its_text(conn):
-    add(conn, T, "Your sign-in code", "code 123456", 1)
-    add(conn, T + 10, "Lunch?", "noon at Coupa", 2)
-    conn.execute("INSERT INTO mail_changes (timestamp, global_message_id, change, exact)"
-                 " VALUES (?, 2, 'opened', 1)", (T + 60,))
+def test_unopened_mail_sends_its_text(conn):
+    add(conn, T, "Thanks for riding with Waymo", "Euro Grill 9:21am to Work 9:52am", 1)
     seen = []
 
     class Spy:
@@ -101,5 +98,4 @@ def test_only_opened_mail_sends_its_text(conn):
             return {"emails": []}
 
     mail.sort(conn, Spy(), T + 100)
-    assert "123456" not in seen[0] and "Your sign-in code" in seen[0]
-    assert "noon at Coupa" in seen[0]
+    assert "Euro Grill 9:21am" in seen[0]

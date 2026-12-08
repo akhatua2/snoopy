@@ -504,8 +504,7 @@ def timeline(conn: sqlite3.Connection, a: float, b: float) -> list[tuple[float, 
             later = ""
             if fate and "opened" not in changes and ("deleted" in changes or "junk" in changes):
                 later = " (later deleted without being opened)"
-            opened = "opened" in changes   # unopened mail sends no text to the model
-            text = f" — {_clip(body, 300)}" if kind == "personal" and body and opened else ""
+            text = f" — {_clip(body, 300)}" if kind == "personal" and body else ""
             ev.append((ts, f"mail arrived from {_clip(sender, 40)}: "
                            f"{_clip(subj, 100)}{later}{text}"))
     for ts, change, sender, subj, body in _rows(

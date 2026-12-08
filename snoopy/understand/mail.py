@@ -66,12 +66,9 @@ bulk, an empty string.
 
 def _pending(conn: sqlite3.Connection, now: float) -> list[tuple]:
     return conn.execute(
-        # Only emails you opened send their text to the model: an unopened
-        # one may hold a sign-in code or a bank notice nobody looked at.
-        "SELECT id, sender, subject, CASE WHEN EXISTS (SELECT 1 FROM mail_changes c"
-        " WHERE c.global_message_id = mail_events.global_message_id"
-        " AND c.change = 'opened') THEN body END"
-        " FROM mail_events WHERE kind IS NULL"
+        # Unopened emails too: receipts and rides nobody opens are often the
+        # only record of where you went and what you paid.
+        "SELECT id, sender, subject, body FROM mail_events WHERE kind IS NULL"
         " AND is_from_me = 0 AND timestamp > ? AND body IS NOT NULL"
         " ORDER BY timestamp DESC LIMIT ?", (now - KEEP_DAYS * 86400, BATCH)).fetchall()
 
