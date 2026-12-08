@@ -108,8 +108,10 @@ friend would say it: "Mostly Snoopy, from lunch until late, with Percy Jackson \
 on in the background after six. Daniel and you found a time to talk next \
 week." Name the one or two things that mattered, not everything.
 
-Write like a person, not a report. Never: lists of three or more things, a \
-trailing clause with -ing (", refining its…"), semicolons, dashes, colons, \
+Write like a person, not a report. Name at most two things in a sentence: \
+"Fixed capture and shipped the first repairs", not "Reviewed notes, fixed \
+capture, and shipped repairs". Never a trailing clause with -ing \
+(", refining its…"), semicolons, dashes, colons, \
 "as it", "across", "various", "took over", "helped shape", "turned into", \
 "worked on", "focused on", "dove into", counts of tests or messages.
 
