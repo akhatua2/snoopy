@@ -87,7 +87,8 @@ person about one thing, an errand. Casual chats with friends share one row \
 row. Leave out trivia (a glance at a page, a quick check of mail). Each row:
 - title: what {owner} would call it, 2 to 6 words ("Read the Nemotron-Cascade \
 paper", "Daniel", "Snoopy", "Pittsburgh apartment keys"). A person's name alone \
-is fine for a conversation.
+is fine for a conversation. Call papers, posts and pages by their title \
+or what they're about, never by an arXiv number, ID or URL.
 - summary: one plain sentence, at most 14 words, on what happened or was \
 decided. Start with a verb, never "You". Examples of the voice: "Talked \
 about whether probing can find behavior beyond style. Meeting Tue Dec 15 at \

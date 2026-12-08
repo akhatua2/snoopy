@@ -18,7 +18,8 @@ html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--t1);font-
 
 /* sidebar */
 .side{width:220px;flex:none;background:var(--side);border-right:.5px solid rgba(0,0,0,.55);padding:50px 10px 12px;overflow:auto}
-.drag{position:fixed;top:0;left:0;right:0;height:38px;-webkit-app-region:drag}
+.drag{position:fixed;top:0;left:0;right:0;height:38px;z-index:0;-webkit-app-region:drag}
+.bar .chev,.bar .seg{position:relative;z-index:5;-webkit-app-region:no-drag}
 .ask{height:30px;border-radius:8px;background:rgba(255,255,255,.07);display:flex;align-items:center;gap:7px;padding:0 9px;color:var(--t3);margin-bottom:18px}
 .ask:focus-within{background:rgba(255,255,255,.10);box-shadow:0 0 0 2px rgba(124,203,255,.45)}
 .ask svg{width:14px;height:14px;flex:none}
@@ -85,7 +86,7 @@ h4 .x{margin-left:auto;color:var(--t4);font:500 13px var(--r);padding-left:8px}
 .thumbs i img{position:absolute;right:-5px;bottom:-5px;width:18px;height:18px;filter:drop-shadow(0 1px 2px rgba(0,0,0,.5))}
 
 /* opened row: nested rail */
-.sub{display:grid;grid-template-columns:44px 24px 1fr;border-radius:12px;background:rgba(255,255,255,.025);box-shadow:inset 0 0 0 .5px rgba(255,255,255,.06);padding:10px 12px 2px 0;margin:12px 0 0 -12px}
+.sub{display:grid;grid-template-columns:44px 24px 1fr;padding:2px 12px 0 0;margin:10px 0 0 -12px}
 .sub .n>.t{font-size:10.5px}
 .sub .n>.r:before{left:11px}
 .sub .n>.r i{left:6.5px;top:5px;width:10px;height:10px}

@@ -150,6 +150,7 @@ class SnoopyWindow(NSObject):
         # While the window is open Snoopy is a normal app (Dock icon, ⌘-Tab,
         # an Edit menu for copy and paste); closed, it's menu-bar only again.
         AppKit.NSApp.setActivationPolicy_(AppKit.NSApplicationActivationPolicyRegular)
+        _ensure_icon()
         _ensure_menu()
         AppKit.NSApp.activateIgnoringOtherApps_(True)
         self.window.makeKeyAndOrderFront_(None)
@@ -219,6 +220,19 @@ def _ensure_menu() -> None:
 
 
 _shared: SnoopyWindow | None = None
+
+
+_icon_set = False
+
+
+def _ensure_icon() -> None:
+    """Show the aurora cat in the Dock and ⌘-Tab instead of the Python icon."""
+    global _icon_set
+    if _icon_set:
+        return
+    from snoopy import app_icon
+    AppKit.NSApp.setApplicationIconImage_(app_icon.render(512))
+    _icon_set = True
 
 
 def open_window() -> None:

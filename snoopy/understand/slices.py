@@ -99,7 +99,8 @@ items, one per distinct thing {owner} did or had going on in these minutes \
 
 For each item:
 - text: one plain sentence, at most 14 words, starting with a verb, no "You". \
-Specific: name the person, project, show, page or topic. Say who said what in \
+Specific: name the person, project, show, page or topic. Give a paper or \
+page by its title as shown on screen, never an arXiv number or URL. Say who said what in \
 chats ("Shreyans asked when you're back in Pittsburgh"). Write like a person: \
 no semicolons, no lists of three, no trailing -ing clause, no jargon from the \
 screen.
@@ -367,12 +368,17 @@ def enqueue(conn: sqlite3.Connection, now: float) -> int:
 
 
 def next_slice(conn: sqlite3.Connection, now: float) -> float | None:
-    """Today's oldest waiting slice, else the newest past day's oldest one."""
+    """Today's slices after the last one read, then today's earlier gaps, then
+    the newest past day from its start. Reading on from the last read slice keeps
+    the day current and still lets each slice see the one before it."""
     today = _midnight(dt.date.fromtimestamp(now))
-    row = conn.execute("SELECT MIN(start) FROM slices WHERE state = 'pending' AND start >= ?"
-                       " AND next_try <= ?", (today, now)).fetchone()
-    if row[0] is not None:
-        return row[0]
+    last = conn.execute("SELECT MAX(start) FROM slices WHERE state != 'pending' AND start >= ?",
+                        (today,)).fetchone()[0]
+    for lo in ([last] if last is not None else []) + [today]:
+        row = conn.execute("SELECT MIN(start) FROM slices WHERE state = 'pending' AND start >= ?"
+                           " AND next_try <= ?", (lo, now)).fetchone()
+        if row[0] is not None:
+            return row[0]
     row = conn.execute("SELECT MAX(start) FROM slices WHERE state = 'pending' AND start < ?"
                        " AND next_try <= ?", (today, now)).fetchone()
     if row[0] is None:
