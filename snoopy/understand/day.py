@@ -49,6 +49,7 @@ THIN_CHAT_S = 3 * 60        # a sitting under this, with few lines, is just
 THIN_CHAT_LINES = 6         # ...catching up
 ROWS_SOFT_MAX = 25          # past this many rows, the model groups harder
 NOW_WINDOW_S = 10 * 60      # the "now" row is the one you spent this window on
+STAY_S = 60                 # on screen this long counts as being on a row, not a glance
 BACKFILL_DAYS = 7           # past days given rows when they have none
 THUMB_PX = 360              # long side of the kept copy of a shown screenshot
 ROWS_RELABEL_S = config.SESSION_RELABEL_S
@@ -1047,7 +1048,8 @@ class Row:
     apps: list[str]
     start: float
     last: float = 0.0
-    on_screen: float = 0.0   # end of its latest stretch on screen (not phone messages)
+    on_screen: float = 0.0   # end of its latest stay on screen (not glances)
+    off_screen: float = 0.0  # its latest message from another device (phone)
     recent_s: float = 0.0    # seconds on screen in the last NOW_WINDOW_S
     minutes: list[float] = field(default_factory=lambda: [0.0] * 24)
     frame: str | None = None        # image to show: the frame, or its kept thumbnail
@@ -1058,7 +1060,7 @@ class Row:
     def last_on(self) -> float:
         """When you were last on it: where the timeline puts it, so a thread
         you kept going all day sits near now, not at the hour it began."""
-        return max(self.on_screen, self.last) or self.start
+        return max(self.on_screen, self.off_screen) or self.start
 
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
@@ -1235,8 +1237,9 @@ def rows_for(conn: sqlite3.Connection, day: dt.date, now: float | None = None) -
         if members:
             row.start = min(m.start for m in members)
             row.last = max(m.end for m in members)
-            row.on_screen = max((e.end for m in members for e in m.episodes if e.active_s),
-                                default=0.0)
+            eps = [e for m in members for e in m.episodes]
+            row.on_screen = max((e.end for e in eps if e.active_s >= STAY_S), default=0.0)
+            row.off_screen = max((e.end for e in eps if not e.active_s), default=0.0)
             row.recent_s = sum(min(e.active_s - e.behind_s,
                                    max(0.0, e.end - max(e.start, now - NOW_WINDOW_S)))
                                for m in members for e in m.episodes)

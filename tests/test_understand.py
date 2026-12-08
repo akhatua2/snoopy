@@ -598,3 +598,16 @@ def test_a_show_in_front_is_named_from_its_page(conn):
          ["Percy Jackson and the Olympians", "S3 E2"])
     (t,) = day.build_threads(conn, T0 - 60, T0 + 700)
     assert (t.kind, t.name) == ("watching", "Percy Jackson and the Olympians S3 E2")
+
+
+def test_glances_dont_move_a_row_to_later(conn):
+    day.ensure_schema(conn)
+    window(conn, T0, "Mail", 300, title="Inbox")              # a real stay
+    for h in (2, 4, 6):
+        window(conn, T0 + h * 3600, "Mail", 6, title="Inbox")  # quick checks
+    conn.execute("INSERT INTO day_rows (day, position, headline, threads, apps, start_ts) "
+                 "VALUES (?, 0, 'Mail', ?, '[]', ?)",
+                 (dt.date.fromtimestamp(T0).isoformat(),
+                  json.dumps([k for k, _s in keys(conn, T0 + 7 * 3600)]), T0))
+    (row,) = day.rows_for(conn, dt.date.fromtimestamp(T0), T0 + 7 * 3600)
+    assert row.last_on == pytest.approx(T0 + 300, abs=5)
