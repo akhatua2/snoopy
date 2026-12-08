@@ -108,7 +108,7 @@ SCREEN_TRACE = os.environ.get("SNOOPY_SCREEN_TRACE", "0") == "1"  # log every de
 # Nothing is sent to a model unless OPENAI_API_KEY is set.
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
 UNDERSTAND_MODEL = os.environ.get("SNOOPY_UNDERSTAND_MODEL", "gpt-6-luna")
-UNDERSTAND_TIER = os.environ.get("SNOOPY_UNDERSTAND_TIER", "flex")  # or "default"
+UNDERSTAND_TIER = os.environ.get("SNOOPY_UNDERSTAND_TIER", "default")  # "flex": cheap, queued
 UNDERSTAND_INTERVAL = 90         # seconds between worker runs
 NOTE_MAX_FRAMES = 8              # frames per note call
 NOTE_OPEN_WAIT_S = 600           # note a still-open run after this long

@@ -184,3 +184,10 @@ def test_day_shifted_copy_and_old_messages(conn):
     lines = [x for _, x in slices.timeline(conn, t, t + 300) if " chat [" in x]
     assert lines == ["slack chat [Group] on screen, sent earlier at a time not shown: "
                      "Bo: old one"]
+
+
+def test_chat_window_without_messages_says_so():
+    from snoopy.understand.slices import _quiet_chats
+    w = (0.0, "window: Messages | Rahul & Aditya — 63s in front, 62s with your input")
+    assert "isn't known" in _quiet_chats([w])[0][1]
+    assert _quiet_chats([w, (1.0, "iMessage [Rahul & Aditya] Rahul: hi")])[0] == w

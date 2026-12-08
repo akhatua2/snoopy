@@ -114,6 +114,11 @@ class _Bridge(NSObject):
             d["shots"] = data.frame_urls(self.conn, shots)
             d["icons"] = {a: u for a in apps if (u := _icon_url(a))}
             return d
+        if op == "thread":
+            t = data.thread(self.conn, now)
+            t["shots"] = data.frame_urls(self.conn, t["shots"])
+            t["icons"] = {a: u for a in t.pop("apps") if (u := _icon_url(a))}
+            return t
         if op == "frame":
             f = data.frame(self.conn, int(args["id"]), int(args.get("px", 480)))
             return f

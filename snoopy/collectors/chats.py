@@ -29,6 +29,15 @@ _SLACK_NOISE_RE = re.compile(
     r"(?:today|yesterday) at [\d:]+ ?[ap]m|\d+ repl(?:y|ies)|view thread)\s*$", re.I)
 
 
+def _not_ahead(when: float, seen: float) -> float:
+    """A message can't be sent after it was seen. A window left open past
+    midnight still says "Today at 11:25 AM" for yesterday's messages, so a
+    time ahead of the sighting is moved back a day at a time."""
+    while when > seen + 120:
+        when -= 86400
+    return when
+
+
 def slack_sent_at(label: str, seen: float) -> float | None:
     """When a Slack message was sent, from its label ("Today at 1:20:56 PM",
     "Yesterday at 5:51 PM", "Nov 30th at 1:05:11 PM", "Monday at 9:02 AM"),
@@ -58,7 +67,7 @@ def slack_sent_at(label: str, seen: float) -> float | None:
             d = d.replace(year=year - 1)
     hour = int(m["h"]) % 12 + (12 if m["ampm"].lower() == "pm" else 0)
     when = dt.datetime.combine(d, dt.time(hour, int(m["m"]), int(m["s"] or 0)))
-    return when.timestamp()
+    return _not_ahead(when.timestamp(), seen)
 
 
 # Badges above a message's text: a bot's "APP", "Pinned by", and the
@@ -248,7 +257,8 @@ def _ig_time(label: str, seen: float) -> float | None:
     today = dt.date.fromtimestamp(seen)
     if m["wd"]:
         i = [w[:3] for w in _WEEKDAYS].index(m["wd"].lower())
-        day = today - dt.timedelta(days=(today.weekday() - i) % 7)
+        # today's messages show only the time, so a weekday is an earlier day
+        day = today - dt.timedelta(days=(today.weekday() - i) % 7 or 7)
     elif m["mon"]:
         day = _dated(today, _MONTHS.get(m["mon"].lower(), 0), int(m["dom"]), int(m["y"]))
     elif m["m"]:
@@ -264,7 +274,7 @@ def _ig_time(label: str, seen: float) -> float | None:
     if not day:
         return None
     hour = int(m["h"]) % 12 + (12 if m["ampm"] == "PM" else 0)
-    return dt.datetime.combine(day, dt.time(hour, int(m["mi"]))).timestamp()
+    return _not_ahead(dt.datetime.combine(day, dt.time(hour, int(m["mi"]))).timestamp(), seen)
 
 
 def instagram_messages(url: str, content: list, seen: float) -> list[Event]:

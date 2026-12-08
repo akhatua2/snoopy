@@ -534,8 +534,14 @@ _INSTAGRAM_SVG = b"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"
 _icons: dict[str, object] = {}
 
 
+# Names the logs and the reader use for apps installed under another name.
+_APP_ALIAS = {"iMessage": "Messages", "SMS": "Messages", "Claude Code": "Claude",
+              "Chrome": "Google Chrome", "Code": "Visual Studio Code", "iTerm2": "iTerm"}
+
+
 def _app_icon(name: str):
     """The app's own icon (or a site's, for web apps with no Mac app)."""
+    name = _APP_ALIAS.get(name, name)
     if name not in _icons:
         img = None
         if name == "Instagram":

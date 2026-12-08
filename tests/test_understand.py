@@ -518,7 +518,7 @@ class TestCost:
         assert cost("unknown", "default", 10, 10) == 0
 
     def test_provider_records_calls(self, conn, monkeypatch):
-        p = OpenAIProvider(api_key="k", model="gpt-6-luna")
+        p = OpenAIProvider(api_key="k", model="gpt-6-luna", tier="flex")
         p.on_call = worker.recorder(conn, p.model)
         replies = [ModelError("HTTP 429: flex busy"),
                    {"service_tier": "default", "usage": {"input_tokens": 1000,

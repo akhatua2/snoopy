@@ -29,7 +29,7 @@ import time
 import snoopy.config as config
 from snoopy import journal
 from snoopy.collectors.base import BaseCollector
-from snoopy.understand import day, mail, notes, slices, story
+from snoopy.understand import day, high, mail, mid, notes, slices, story
 from snoopy.understand.provider import get_provider
 
 log = logging.getLogger(__name__)
@@ -99,6 +99,9 @@ class Understander:
             done["slices"] = slices.run(self.conn, self.provider, now, self._image,
                                         budget_s=_SLICE_BUDGET_S)
             done["stories"] = story.update(self.conn, self.provider, now)
+            done["mid"] = mid.update(self.conn, self.provider, now)
+            if done["mid"]:
+                done["high"] = high.update(self.conn, self.provider, now)
             if done["stories"]:  # have its screenshots ready before the window asks
                 from snoopy.app import data
                 data.warm(self.conn, dt.date.fromtimestamp(now).isoformat(), now)

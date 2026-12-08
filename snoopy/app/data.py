@@ -242,10 +242,92 @@ def media(d: dict) -> tuple[dict[int, int], set[str]]:
     return shots, apps
 
 
+def thread(conn: sqlite3.Connection, now: float, n_days: int = 3) -> dict:
+    """High and Mid as one tree across days: rows (stories) with their parts
+    inside, each part with what happened during it and its Low items.
+    Shows go in the alongside column. Days only mark places in it."""
+    import json
+
+    from snoopy.understand import high, mid
+    high.ensure_schema(conn)
+    a = _midnight(dt.date.fromtimestamp(now) - dt.timedelta(days=n_days - 1))
+    parts = mid.thread(conn, a, now + 3600)
+    items: dict[str, dict] = {}
+    if parts:
+        lo = min(x["start"] for x in parts)
+        for (raw,) in conn.execute("SELECT items FROM slices WHERE state = 'done'"
+                                   " AND start >= ? AND start < ?", (lo - 300, now)):
+            for it in json.loads(raw or "[]"):
+                items[it["id"]] = it
+    rows_meta = {u: json.loads(d) for u, d in conn.execute("SELECT uid, data FROM high_rows")}
+    groups: dict[str, list[dict]] = {}
+    for p in parts:
+        p["low"] = sorted((items[i] for i in p["items"] if i in items), key=lambda it: it["slice"])
+        groups.setdefault(p.get("row") or f"solo{p['start']}{p['title']}", []).append(p)
+    shots: dict[int, int] = {}
+    apps: set[str] = set()
+    rows, along = [], []
+    for u, ps in groups.items():
+        meta = rows_meta.get(u) or {"title": ps[0]["title"], "headline": ps[0]["summary"],
+                                    "kind": ps[0]["kind"], "links": []}
+        ps.sort(key=lambda p: p["start"])
+        stretches = _nest_during(ps)
+        fg = [p for p in ps if p["minutes"] >= 2] or ps
+        row = {"uid": u, "title": meta["title"], "summary": meta.get("headline", ""),
+               "kind": meta.get("kind", "doing"), "start": ps[0]["start"],
+               "end": max(p["end"] for p in ps), "last": max(p["start"] for p in fg),
+               "minutes": round(sum(p["minutes"] for p in ps)), "place": ps[0].get("place", ""),
+               "people": list(dict.fromkeys(x for p in ps for x in p.get("people", [])))[:6],
+               "apps": list(dict.fromkeys(x for p in ps for x in p["apps"]))[:4],
+               "frames": next((p["frames"] for p in sorted(ps, key=lambda p: -p["minutes"])
+                               if p["frames"]), []),
+               "stretches": stretches, "links": meta.get("links", [])}
+        apps |= set(row["apps"]) | {x for p in ps for it in p["low"] for x in it["apps"][:1]}
+        shots.update({f: 240 for f in row["frames"]})
+        rows.append(row)
+    by_uid = {r["uid"]: r for r in rows}
+    for r in rows:
+        for ln in r["links"]:
+            t = by_uid.get(ln["to"])
+            ln["title"], ln["at"] = (t["title"], t["start"]) if t else ("", 0)
+        r["links"] = [ln for ln in r["links"] if ln["title"]]
+    rows.sort(key=lambda r: r["start"])   # in the order things happened
+    along.sort(key=lambda r: r["start"])
+    read, waiting = slices.progress(conn, dt.date.fromtimestamp(now))
+    return {"rows": rows, "alongside": along, "shots": shots, "apps": sorted(apps),
+            "waiting": waiting, "isToday": True, "lede": "", "notice": None}
+
+
+def _nest_during(ps: list[dict]) -> list[dict]:
+    """A row's steps are the parts on its own subject (its main group). Other
+    parts in it (a friend's chat, a page, a short call) nest under the step
+    they happened during, or the nearest one."""
+    from collections import Counter
+    for p in ps:
+        p["during"] = []
+    weight = Counter()
+    for p in ps:
+        weight[(p.get("group") or p["title"]).strip().lower()] += p["minutes"]
+    main_key = weight.most_common(1)[0][0] if weight else ""
+    main = [p for p in ps if (p.get("group") or p["title"]).strip().lower() == main_key
+            or p["end"] - p["start"] > 45 * 60]
+    if not main:
+        return ps
+    for p in ps:
+        if p in main:
+            continue
+        host = min(main, key=lambda h: 0 if h["start"] <= p["start"] <= h["end"]
+                   else min(abs(p["start"] - h["start"]), abs(p["start"] - h["end"])))
+        host["during"].append(p)
+    return main
+
+
 def open_conn() -> sqlite3.Connection:
     """A read connection for the window (the daemon does all the writing,
     except Ask's own history)."""
     c = sqlite3.connect(config.DB_PATH, timeout=10, check_same_thread=False)
     story.ensure_schema(c)
+    from snoopy.understand import high
+    high.ensure_schema(c)
     return c
 

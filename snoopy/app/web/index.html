@@ -54,8 +54,8 @@ html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--t1);font-
 .empty{margin:40px 0 0 70px;font:14px/1.5 var(--r);color:var(--t3)}
 
 /* the rail */
-.tl{display:grid;grid-template-columns:50px 30px 1fr 190px;position:relative}
-.tl.noside{grid-template-columns:50px 30px 1fr 0}
+.tl{display:grid;grid-template-columns:62px 30px 1fr 190px;position:relative}
+.tl.noside{grid-template-columns:62px 30px 1fr 0}
 .colh{font:600 11px var(--p);color:var(--t4);padding-bottom:8px}
 .n{display:contents}
 .n>.t{font:11px/20px var(--p);color:var(--t3);text-align:right;font-variant-numeric:tabular-nums;padding-top:1px}
@@ -86,7 +86,7 @@ h4 .x{margin-left:auto;color:var(--t4);font:500 13px var(--r);padding-left:8px}
 .thumbs i img{position:absolute;right:-5px;bottom:-5px;width:18px;height:18px;filter:drop-shadow(0 1px 2px rgba(0,0,0,.5))}
 
 /* opened row: nested rail */
-.sub{display:grid;grid-template-columns:44px 24px 1fr;padding:2px 12px 0 0;margin:10px 0 0 -12px}
+.sub{display:grid;grid-template-columns:58px 24px 1fr;padding:2px 12px 0 0;margin:10px 0 0 -12px}
 .sub .n>.t{font-size:10.5px}
 .sub .n>.r:before{left:11px}
 .sub .n>.r i{left:6.5px;top:5px;width:10px;height:10px}
@@ -122,7 +122,35 @@ h4 .x{margin-left:auto;color:var(--t4);font:500 13px var(--r);padding-left:8px}
 .sl.mail>div{display:flex;gap:8px}
 .sl.mail img{width:15px;height:15px;margin-top:1px}
 .items li[data-ev]{cursor:pointer}
+.dmark{grid-column:1/-1;font:600 11.5px/1 var(--r);letter-spacing:.05em;text-transform:uppercase;color:var(--t3);margin:22px 0 14px 50px}
+.dmark:first-of-type{margin-top:2px}
+.links{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:5px;font:12.5px/1.4 var(--r)}
+.links .seen{color:var(--t2)}
+.links .seen:before{content:"→ ";color:var(--t3)}
+.links .guess{color:var(--t3);border-bottom:1px dashed rgba(255,255,255,.25)}
+.links .guess:before{content:"⇢ "}
+.links em{font-style:normal;color:var(--t4);margin-left:6px}
+.during{display:flex;flex-direction:column;gap:3px;margin-top:6px}
+.during>div{display:grid;grid-template-columns:14px 38px 1fr;column-gap:6px;font:12.5px/1.4 var(--r);color:var(--t2)}
+.during img,.during .noic{width:14px;height:14px;margin-top:1px}
+.during em{font-style:normal;color:var(--t4);font-variant-numeric:tabular-nums}
+.during i{display:block;font-style:normal;color:var(--t4)}
+.n.alongside .tt{color:#D8C8FF;font-weight:500}
+.n.alongside>.r i{box-shadow:inset 0 0 0 1.5px rgba(196,168,255,.7)}
+.n.away .tt{font-weight:400;color:var(--t3)}
+.n.away>.r i{background:transparent;box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.22)}
+.sub .n.during h4{font-weight:400;font-size:13px;color:var(--t2)}
+.sub .n.during h4 img{width:14px;height:14px;align-self:center}
+.sub .n.during>.r i{width:7px;height:7px;left:8px;top:7px;box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.3)}
+.thread .also{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:4px;font:12px/1.4 var(--r);color:var(--t4)}
+.thread .items{margin-top:8px}
+.thread .hd{cursor:pointer}
+.items em.at{font-style:normal;color:var(--t4);margin-right:8px;font-variant-numeric:tabular-nums}
 .items li[data-ev]:hover>span:nth-child(2){color:#fff}
+.quote.ev{border-left:0;padding-left:0;gap:6px}
+.quote.ev b{font-weight:600;color:var(--t1)}
+.quote.ev i{display:block;font-style:normal;color:var(--t4);font-size:12px;margin-top:1px;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .quote{grid-column:2/4;margin-top:5px;border-left:2px solid var(--rail);padding:1px 0 1px 10px;display:flex;flex-direction:column;gap:3px;font:12.5px/1.45 var(--r);color:var(--t2);-webkit-user-select:text}
 .quote b{font-weight:600;color:var(--t1)}
 .quote .me b{color:var(--sky)}
@@ -198,7 +226,7 @@ window.__snoopyReply = r => { const p = pending.get(r.id); if (!p) return; pendi
 // ── helpers ────────────────────────────────────────────────────────────
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-const hm = ts => { const d = new Date(ts * 1000); let h = d.getHours() % 12 || 12; return `${h}:${String(d.getMinutes()).padStart(2, "0")}`; };
+const hm = ts => { const d = new Date(ts * 1000); let h = d.getHours() % 12 || 12; return `${h}:${String(d.getMinutes()).padStart(2, "0")} ${d.getHours() < 12 ? "am" : "pm"}`; };
 const dur = m => m < 1 ? "<1 min" : m < 60 ? `${Math.round(m)} min` : `${Math.floor(m / 60)} h${Math.round(m % 60) ? " " + Math.round(m % 60) + " min" : ""}`;
 const dateOf = ts => { const d = new Date(ts * 1000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 const COLORS = ["#9FF5D0", "#FFB3DA", "#7CCBFF", "#C4A8FF", "#E8C07D", "#B9E3A0", "#F2A58E"];
@@ -219,11 +247,17 @@ function frame(id, px) {
 }
 // Fill <img data-app> and <i data-frame> once they're on the page.
 function hydrate(root) {
-  const have = S.day || {icons: {}, shots: {}};
+  const d = S.day || {}, t = S.thread || {};
+  const have = {icons: {...(d.icons || {}), ...(t.icons || {})}, shots: {...(d.shots || {}), ...(t.shots || {})}};
   root.querySelectorAll("img[data-app]").forEach(el => {
     const a = el.dataset.app, u = (have.icons || {})[a];
     if (u) { el.src = u; return; }
-    icon(a).then(u => { if (u) el.src = u; else el.style.visibility = "hidden"; });
+    // A site with no Mac app of its own falls back to the next app named (often the browser).
+    const alts = (el.dataset.alt || "").split("|").filter(Boolean);
+    const next = i => (i < 0 ? icon(a) : icon(alts[i])).then(u => {
+      if (u) el.src = u; else if (i + 1 < alts.length) next(i + 1); else el.style.visibility = "hidden";
+    });
+    next(-1);
   });
   root.querySelectorAll("[data-frame]").forEach(el => {
     const id = +el.dataset.frame, u = (have.shots || {})[id];
@@ -233,7 +267,10 @@ function hydrate(root) {
 }
 
 // ── state ──────────────────────────────────────────────────────────────
-const S = {days: [], date: null, day: null, zoom: "high", open: new Set(), openSt: new Set(), openEv: new Set(), sel: null, mode: "day"};
+const S = {days: [], date: null, day: null, zoom: "high", open: new Set(), openSt: new Set(), openEv: new Set(), sel: null, mode: "day",
+           thread: null, openAct: new Set(), jump: null};
+// Mid is one thread across days; days only mark places in it.
+async function loadThread() { S.thread = await snoopy.call("thread"); }
 
 async function loadDays() {
   S.days = await snoopy.call("days");
@@ -259,7 +296,8 @@ async function go(date, opts = {}) {
   const me = ++going;
   const day = await fetchDay(date, opts.fresh);
   if (me !== going) return;
-  if (date !== S.date) { S.open.clear(); S.openSt.clear(); S.sel = null; $("#dayv").scrollTop = 0; }
+  if (date !== S.date) { S.open.clear(); S.openSt.clear(); S.sel = null; if (S.zoom === "low") $("#dayv").scrollTop = 0; }
+  if ((opts.zoom || S.zoom) !== "low") S.jump = date;
   S.date = date; S.mode = "day"; S.day = day;
   if (opts.zoom) S.zoom = opts.zoom;
   showDayMode(); renderDays(); render();
@@ -276,6 +314,7 @@ function showDayMode() {
 
 // ── the day ────────────────────────────────────────────────────────────
 function setZoom(z) {
+  if (z !== "low") S.jump = S.date;
   S.zoom = z; S.open.clear(); S.openSt.clear();
   if (z !== "low") S.sel = null;
   showDayMode(); render();
@@ -292,7 +331,7 @@ function step(dir) {
 // Each zoom has a default for what's open; a click flips it for that row.
 // A row with a single part has nothing more to show in Mid, so it stays shut.
 const isOpen = i => {
-  const many = S.day.rows[i].stretches.length > 1;
+  const many = S.thread.rows[i].stretches.length > 1;
   const dflt = S.zoom === "low" || (S.zoom === "mid" && many);
   return S.open.has(i) ? !dflt : dflt;
 };
@@ -312,21 +351,28 @@ function render() {
     h += (d.low || []).length ? lowHtml(d.low) : `<p class="empty">${d.waiting ? "Snoopy is still reading this day. It'll show up here as it goes." : "Nothing from this day."}</p>`;
     page.innerHTML = h; hydrate(page); renderInspector(); return;
   }
-  if (!d.rows.length) {
+  // High and Mid: one tree across days, the days only marking places in it.
+  if (!S.thread) { page.innerHTML = h; loadThread().then(render); return; }
+  const td = S.thread;
+  if (!td.rows.length) {
     h += `<p class="empty">${d.waiting ? "Snoopy is still reading this day. It'll show up here as it goes." : "Nothing from this day."}</p>`;
     page.innerHTML = h; return;
   }
-  if (S.zoom === "high" && d.lede) h += `<p class="lede">${esc(d.lede)}</p>`;
-  const side = d.alongside.length > 0 && S.zoom !== "low";
+  const side = false;   // shows sit in the timeline at their own time
   h += `<div class="tl${side ? "" : " noside"}"><span></span><span></span><span></span><div class="colh">${side ? "Alongside" : ""}</div>`;
   const now = Date.now() / 1000;
-  d.rows.forEach((r, ri) => {
-    const live = d.isToday && ri === d.rows.length - 1 && now - r.end < 15 * 60;
+  let day = null;
+  td.rows.forEach((r, ri) => {
+    const at = r.start, dk = ymd(at);
+    if (dk !== day) { day = dk; h += `<h3 class="dmark" data-day="${dk}">${esc(longDay(at))}</h3>`; }
+    const nextDay = ri === td.rows.length - 1 || ymd(td.rows[ri + 1].start) !== dk;
+    const live = ri === td.rows.length - 1 && now - r.end < 15 * 60;
     const open = isOpen(ri);
-    const cls = ["n", ri === 0 ? "first" : "", ri === d.rows.length - 1 ? "last" : ""].join(" ");
-    h += `<div class="${cls}" data-row="${ri}"><div class="t${live ? " live" : ""}">${hm(r.last || r.start)}</div><div class="r"><i class="${live ? "live" : r.minutes >= 60 ? "big" : ""}"></i></div><div class="c">
+    const cls = ["n", r.kind, nextDay ? "last" : ""].join(" ");
+    h += `<div class="${cls}" data-row="${ri}"><div class="t${live ? " live" : ""}">${hm(r.start)}</div><div class="r"><i class="${live ? "live" : r.minutes >= 60 ? "big" : ""}"></i></div><div class="c">
       <h4 class="hd" data-toggle="${ri}"><span class="tt">${esc(r.title)}</span><small class="${live ? "live" : ""}">${hm(r.start)} – ${live ? "now" : hm(r.end)}</small><span class="x">${open ? "⌄" : "›"}</span></h4>
       ${r.summary ? `<div class="d">${esc(r.summary)}</div>` : ""}
+      ${(r.links || []).length ? `<div class="links">${r.links.map(l => l.again ? `<span class="seen">Back to it at ${hm(l.at)}</span>` : `<span class="${l.seen ? "seen" : "guess"}" title="${esc(l.why)}">Led to ${esc(l.title)}${l.seen ? "" : `<em>${esc(l.why)}</em>`}</span>`).join("")}</div>` : ""}
       ${!open ? people(r) + (r.people.length ? "" : thumbs(r.frames, r.apps[0])) : stretches(r, ri, live)}
     </div><div class="a" ${ri === 0 ? 'id="along"' : ""}></div></div>`;
   });
@@ -334,6 +380,11 @@ function render() {
   page.innerHTML = h;
   hydrate(page);
   placeAlongside();
+  if (S.jump) {
+    const m = page.querySelector(`[data-day="${S.jump}"]`);
+    $("#dayv").scrollTop = m ? m.offsetTop - 8 : $("#dayv").scrollHeight;
+    S.jump = null;
+  }
   renderInspector();
 }
 
@@ -353,9 +404,10 @@ function stretches(r, ri, rowLive) {
     const live = rowLive && si === r.stretches.length - 1;
     const cls = ["n", si === 0 ? "first" : "", si === r.stretches.length - 1 ? "last" : ""].join(" ");
     h += `<div class="${cls}"><div class="t">${hm(s.start)}</div><div class="r"><i class="${live ? "live" : s.minutes >= 30 ? "big" : ""}"></i></div><div class="c">
-      <h4 class="hd" data-st="${k}"><span class="tt">${esc(s.title)}</span><small class="${live ? "live" : ""}">${live ? "now" : dur(s.minutes)}</small><span class="x">${open ? "⌄" : "›"}</span></h4>
-      ${s.summary && !open ? `<div class="d">${esc(s.summary)}</div>` : ""}
-      ${open ? slicesHtml(s) : thumbs(s.frames, s.apps[0])}
+      <h4 class="hd" data-st="${k}"><span class="tt">${esc(s.title)}</span><small class="${live ? "live" : ""}">${hm(s.start)} – ${live ? "now" : hm(s.end)}</small><span class="x">${open ? "⌄" : "›"}</span></h4>
+      ${s.summary ? `<div class="d">${esc(s.summary)}</div>` : ""}
+      ${(s.during || []).length ? `<div class="during">${s.during.map(x => `<div>${x.apps[0] ? `<img data-app="${esc(x.apps[0])}" data-alt="${esc(x.apps.slice(1).join("|"))}">` : `<span class="noic"></span>`}<em>${hm(x.start)}</em><span>${esc(x.title)}${x.summary ? `<i>${esc(x.summary)}</i>` : ""}</span></div>`).join("")}</div>` : ""}
+      ${open ? (s.low ? partBody(s) : slicesHtml(s)) : ""}
     </div></div>`;
   });
   return h + `</div>`;
@@ -367,6 +419,45 @@ function slicesHtml(s) {
       </ul></div></div>`).join("")}</div>`;
 }
 
+// One log line as a person would read it: who or what first, then the text.
+// Quoted earlier messages in mail ("On Dec 3 … wrote:") are cut.
+function evLine(ts, t) {
+  const row = (who, text, more) => `<span><em>${hm(ts)}</em>${who ? `<b>${esc(who)}</b> ` : ""}${esc(text || "")}${more ? `<i>${esc(more)}</i>` : ""}</span>`;
+  const cutQuote = s => (s || "").split(/\s(?:On [^>]{6,80}? wrote:|>\s)/)[0].trim();
+  let m;
+  if ((m = t.match(/^window: (.+?) \| (.*?) — (\d+)s in front/))) {
+    if (+m[3] < 20) return "";                       // a glance at a window says nothing
+    return row(m[1], m[2] || "", `${dur(+m[3] / 60)} in front`);
+  }
+  if ((m = t.match(/^mail (opened|sent by [^:]+|deleted|archived|junk|moved to inbox): (.*?)(?: \(from ([^)]+)\))?(?:, after (\d+)s on screen[^—]*)?(?: — (.*))?$/))) {
+    const what = m[1].startsWith("sent") ? "Sent" : m[1][0].toUpperCase() + m[1].slice(1);
+    const more = [m[3] ? `from ${m[3]}` : "", m[4] ? `${dur(+m[4] / 60)} on screen` : ""].filter(Boolean).join(", ");
+    return row(`${what} email`, m[2], (more ? more + ". " : "") + cutQuote(m[5]));
+  }
+  if ((m = t.match(/^mail arrived(?: from ([^:]+))?: (.*)$/))) return row("Email came in", m[2], m[1] ? `from ${m[1]}` : "");
+  if ((m = t.match(/^(.+?) typed to Claude Code \[[^\]]*\]: (.*)$/))) return row("You to Claude Code", m[2]);
+  if ((m = t.match(/^Claude Code replied \[[^\]]*\]: (.*)$/))) return row("Claude Code", m[1]);
+  if ((m = t.match(/^(?:\w+ chat|iMessage) \[([^\]]+)\] ([^:]+): (.*)$/))) return row(m[2], m[3], m[1] !== m[2] ? m[1] : "");
+  if ((m = t.match(/^browser tab(?: already open)?: (.*?)(?: \(([^)]*)\))?(?: \((a link .*)\))?$/))) return row("Page", m[1], [m[2] ? m[2].split("/")[0] : "", m[3] || ""].filter(Boolean).join(", "));
+  if ((m = t.match(/^searched: (.*)$/))) return row("Searched", `“${m[1]}”`);
+  if ((m = t.match(/^copied in ([^:]+): (.*)$/))) return row(`Copied in ${m[1]}`, m[2]);
+  if ((m = t.match(/^page text of (\S+): (.*)$/))) return row("Page text", m[2], m[1].replace(/^https?:\/\//, "").split("/")[0]);
+  return row("", t);
+}
+
+function itemLi(it, when) {
+  const open = S.openEv.has(it.id), logs = it.logs || [];
+  return `<li class="${it.background ? "bg" : ""}" ${logs.length ? `data-ev="${esc(it.id)}"` : ""}>${it.apps[0] ? `<img data-app="${esc(it.apps[0])}" data-alt="${esc(it.apps.slice(1).join("|"))}">` : `<span class="noic"></span>`}<span>${when ? `<em class="at">${hm(it.slice)}</em>` : ""}${esc(it.text)}</span><span class="m">${it.background ? "background" : dur(it.minutes)}</span>
+    ${open ? `<div class="quote ev">${logs.map(l => evLine(l[0], l[1])).filter(Boolean).join("")}</div>` : ""}</li>`;
+}
+
+// Mid: the thread. A marker where each day starts, then what you were doing.
+const ymd = ts => { const t = new Date(ts * 1000); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`; };
+const longDay = ts => new Date(ts * 1000).toLocaleDateString(undefined, {weekday: "long", day: "numeric", month: "long"});
+function partBody(p) {
+  return `${(p.asides || []).length ? `<div class="also">${p.asides.map(x => `<span>${hm(x.start)} ${esc(x.title)}</span>`).join("")}</div>` : ""}
+    <ul class="items">${p.low.map(it => itemLi(it, true)).join("")}</ul>`;
+}
 // Low: every slice in time order. Click an item to see the log lines behind it.
 function lowHtml(list) {
   return `<div class="slices low">${list.map(e => {
@@ -374,11 +465,7 @@ function lowHtml(list) {
     if (e.kind === "mail") return `<div class="sl mail"><div class="t">${hm(e.start)}</div><div><img data-app="Mail"><span>${esc(e.text)}</span></div></div>`;
     return `<div class="sl" data-slice="${e.start}"><div class="t">${hm(e.start)}</div><div>
       ${e.frames.length ? `<div class="strip">${e.frames.map(f => `<i data-frame="${f.id}" data-px="200" data-pick="${f.id}" class="${S.sel && S.sel.id === f.id ? "sel" : ""}"></i>`).join("")}</div>` : ""}
-      <ul class="items">${e.items.map(it => {
-        const open = S.openEv.has(it.id), logs = it.logs || [];
-        return `<li class="${it.background ? "bg" : ""}" ${logs.length ? `data-ev="${esc(it.id)}"` : ""}>${it.apps[0] ? `<img data-app="${esc(it.apps[0])}">` : `<span class="noic"></span>`}<span>${esc(it.text)}</span><span class="m">${it.background ? "background" : dur(it.minutes)}</span>
-          ${open ? `<div class="quote">${logs.map(l => `<span><em>${hm(l[0])}</em>${esc(l[1])}</span>`).join("")}</div>` : ""}</li>`;
-      }).join("")}</ul></div></div>`;
+      <ul class="items">${e.items.map(it => itemLi(it)).join("")}</ul></div></div>`;
   }).join("")}</div>`;
 }
 
@@ -388,27 +475,28 @@ $("#daypage").addEventListener("click", e => {
   const pick = e.target.closest("[data-pick]");
   if (pick) { selectFrame(+pick.dataset.pick); return; }
   const t = e.target.closest("[data-toggle]");
-  if (t) { const i = +t.dataset.toggle; S.open.has(i) ? S.open.delete(i) : S.open.add(i); render(); return; }
+  const keep = $("#dayv").scrollTop;
+  if (t) { const i = +t.dataset.toggle; S.open.has(i) ? S.open.delete(i) : S.open.add(i); render(); $("#dayv").scrollTop = keep; return; }
   const st = e.target.closest("[data-st]");
-  if (st) { const k = st.dataset.st; S.openSt.has(k) ? S.openSt.delete(k) : S.openSt.add(k); render(); }
+  if (st) { const k = st.dataset.st; S.openSt.has(k) ? S.openSt.delete(k) : S.openSt.add(k); render(); $("#dayv").scrollTop = keep; }
 });
 
 // Background bands sit beside the rows they ran alongside.
 function placeAlongside() {
   const col = document.getElementById("along");
-  if (!col || !S.day.alongside.length) return;
+  if (!col || !S.thread || !S.thread.alongside.length) return;
   const tl = col.closest(".tl").getBoundingClientRect();
   const rows = [...document.querySelectorAll(".tl > .n")];
   const top = ts => {
     let best = rows[0];
-    for (const el of rows) { const r = S.day.rows[+el.dataset.row]; if (r && (r.last || r.start) <= ts) best = el; }
+    for (const el of rows) { const r = S.thread.rows[+el.dataset.row]; if (r && (r.last || r.start) <= ts) best = el; }
     return best.querySelector(".c").getBoundingClientRect().top - col.getBoundingClientRect().top;
   };
   if (S.zoom === "low") { col.innerHTML = ""; return; }
   // Shows that start within the same row would sit on top of each other:
   // stack them, each starting below the one before.
   let floor = -Infinity;
-  const placed = [...S.day.alongside].sort((p, q) => p.start - q.start).map(a => {
+  const placed = [...S.thread.alongside].sort((p, q) => p.start - q.start).map(a => {
     const y = Math.max(top(a.start), floor), h = Math.max(top(a.end) + 60 - y, 90);
     floor = y + h + 10;
     return {a, y, h};
@@ -512,10 +600,25 @@ window.snoopyRefresh = async () => {
   await loadDays();
   if (S.mode === "day" && S.date) {
     const keep = $("#dayv").scrollTop;
-    S.day = await fetchDay(S.date, true); render(); $("#dayv").scrollTop = keep;
+    S.day = await fetchDay(S.date, true);
+    if (S.zoom !== "low") await loadThread();
+    render(); $("#dayv").scrollTop = keep;
   }
 };
 window.addEventListener("resize", () => placeAlongside());
+// In Mid, the day in view is the one the side panel and title show.
+$("#dayv").addEventListener("scroll", () => {
+  if (S.zoom === "low" || S.mode !== "day") return;
+  const top = $("#dayv").scrollTop + 40;
+  let cur = null;
+  document.querySelectorAll("#daypage .dmark").forEach(m => { if (m.offsetTop <= top) cur = m.dataset.day; });
+  if (!cur) { const f = document.querySelector("#daypage .dmark"); cur = f && f.dataset.day; }
+  if (cur && cur !== S.date) {
+    S.date = cur; renderDays();
+    const d = S.days.find(x => x.date === cur);
+    if (d) $("#title").innerHTML = `${esc(d.name)}<span>${esc(new Date(cur + "T12:00").toLocaleDateString(undefined, {weekday: "long", day: "numeric", month: "long"}))}</span>`;
+  }
+}, {passive: true});
 setInterval(() => { if (S.mode === "day" && S.day && S.day.isToday) window.snoopyRefresh(); }, 60000);
 (async () => { await loadDays(); if (S.date) go(S.date); })();
 // The page stays hidden until the first day is drawn, so it opens complete.

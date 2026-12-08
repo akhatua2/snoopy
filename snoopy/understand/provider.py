@@ -52,7 +52,7 @@ def cost(model: str, tier: str, input_tokens: int, output_tokens: int) -> float:
 class OpenAIProvider:
     api_key: str = field(repr=False)
     model: str
-    tier: str = "flex"
+    tier: str = "default"
     timeout_s: float = 300.0
     last_usage: Usage = field(default_factory=Usage)
     # Called after every call, successful or not: (purpose, usage, ok).

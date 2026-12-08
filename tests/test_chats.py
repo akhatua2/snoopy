@@ -131,3 +131,17 @@ def test_slack_badges_dont_make_a_second_copy():
     assert clean_slack_text("APP\nEmail from\nStatus") == "Email from\nStatus"
     assert clean_slack_text("APP is down") == "APP is down"
     assert clean_slack_text("Pinned by") == ""
+
+
+def test_stale_today_label_after_midnight_is_yesterday():
+    # Slack left open since the evening still says "Today" at 12:20 AM
+    seen = at(2026, 12, 8, 0, 20)
+    assert slack_sent_at("Today at 11:25 AM", seen) == at(2026, 12, 7, 11, 25)
+    assert slack_sent_at("Today at 12:10 AM", seen) == at(2026, 12, 8, 0, 10)
+
+
+def test_instagram_weekday_is_never_today():
+    from snoopy.collectors.chats import _ig_time
+    seen = at(2026, 12, 7, 15, 0)  # a Monday
+    assert _ig_time("Mon 9:00 AM", seen) == at(2026, 11, 30, 9, 0)
+    assert _ig_time("4:00 PM", seen) == at(2026, 12, 6, 16, 0)
