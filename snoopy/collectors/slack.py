@@ -78,6 +78,9 @@ def _fetch_messages() -> dict | None:
         return None
 
 
+_NOISE_KEY = "slack_last_reply_cleaned_v2"  # v2: a label with no text above it
+
+
 class SlackCollector(BaseCollector):
     name = "slack"
     interval = config.SLACK_INTERVAL
@@ -88,6 +91,34 @@ class SlackCollector(BaseCollector):
         self._last_fetch_ts: float = 0
         if not self.db.exists("SELECT 1 FROM schema_meta WHERE key = ?", (_BACKFILL_KEY,)):
             self._backfill()
+        if not self.db.exists("SELECT 1 FROM schema_meta WHERE key = ?", (_NOISE_KEY,)):
+            self._clean_noise()
+
+    def _clean_noise(self) -> None:
+        """Once: messages stored with a "Last reply N ago" line under them
+        were copies of ones already stored, or kept the line in their text.
+        The Low slices they were in, from the last week, are read again."""
+        import sqlite3
+        rows = self.db.query("SELECT id, chat, sender, text, sent_at, key FROM chat_messages"
+                             " WHERE app = 'slack' ORDER BY id")
+        drop, fix = chats.slack_noise_fixes(rows)
+        when = {r[0]: r[4] for r in rows}
+        for text, key, rid in fix:
+            try:
+                self.db.executemany("UPDATE chat_messages SET text = ?, key = ? WHERE id = ?",
+                                    [(text, key, rid)])
+            except sqlite3.IntegrityError:   # the clean copy was there under another time
+                drop.append(rid)
+        self.db.executemany("DELETE FROM chat_messages WHERE id = ?", [(i,) for i in drop])
+        week = time.time() - 7 * 86400
+        starts = sorted({float(int(when[i] // 300 * 300)) for i in drop + [f[2] for f in fix]
+                         if when.get(i) and when[i] >= week})
+        self.db.executemany("UPDATE slices SET state = 'pending', next_try = 0"
+                            " WHERE start = ? AND state = 'done'", [(a,) for a in starts])
+        self.db.executemany("INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)",
+                            [(_NOISE_KEY, str(time.time()))])
+        log.info("[slack] last-reply copies: %d removed, %d cleaned, %d slices to read again",
+                 len(drop), len(fix), len(starts))
 
     def _backfill(self) -> None:
         """Store each message of the snapshots taken before chat_messages

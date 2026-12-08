@@ -157,3 +157,23 @@ def test_slack_threads_view_uses_each_messages_own_chat():
         {"sender": "Arpan", "text": "no chat named", "timestamp": "Today at 8:20 AM"}]}
     rows = [e.values for e in slack_messages(data, seen)]
     assert [r[2] for r in rows] == ["dfried-projects (Channel) (LTI)", "Daniel Fried (DM) (LTI)"]
+
+
+def test_last_reply_copies_are_removed_or_cleaned():
+    from snoopy.collectors.chats import slack_noise_fixes
+    day = 86400
+    rows = [
+        (1, "proj", "Ana", "paper accepted", 10 * day, "slack|proj|Ana|1|paper accepted"),
+        (2, "proj", "Ana", "paper accepted\nLast reply 1 day ago", 10 * day + 60, "k2"),
+        (3, "proj", "Ana", "ok\nLast reply 3 days ago", 20 * day, "slack|proj|Ana|3|ok\nLast"),
+        (4, "proj", "Ana", "ok", 2 * day, "slack|proj|Ana|4|ok"),
+    ]
+    drop, fix = slack_noise_fixes(rows)
+    assert drop == [2]                       # a copy of row 1
+    assert fix == [("ok", "slack|proj|Ana|3|ok", 3)]   # an "ok" weeks after another is its own
+
+
+def test_a_last_reply_label_alone_is_no_message():
+    from snoopy.collectors.chats import clean_slack_text
+    assert clean_slack_text("Last reply 2 days ago") == ""
+    assert clean_slack_text("see you\nLast reply just now") == "see you"

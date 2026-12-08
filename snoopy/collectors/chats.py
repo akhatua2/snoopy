@@ -25,7 +25,7 @@ _SLACK_WHEN_RE = re.compile(
 _SLACK_CHAT_RE = re.compile(r"\((?:DM|Channel|Group DM|Private channel)\)$")
 # Lines Slack's reader picks up around a message that aren't part of it.
 _SLACK_NOISE_RE = re.compile(
-    r"\n(?:last reply (?:today|yesterday|\w+ \d+\w*)? ?at [\d:]+ ?[ap]m|"
+    r"(?:^|\n)(?:last reply (?:today|yesterday|\w+ \d+\w*)? ?at [\d:]+ ?[ap]m|"
     r"last reply (?:\d+ \w+ ago|just now)|"
     r"(?:today|yesterday) at [\d:]+ ?[ap]m|\d+ repl(?:y|ies)|view thread)\s*$", re.I)
 
@@ -86,6 +86,32 @@ def clean_slack_text(text: str) -> str:
         if cut == text:
             return text
         text = cut
+
+
+def slack_noise_fixes(rows: list[tuple]) -> tuple[list[int], list[tuple]]:
+    """Rows stored before the "Last reply N ago" fix, put right. Each row is
+    (id, chat, sender, text, sent_at, key). A row whose cleaned text already
+    has a row of its own (same chat and sender, sent within a day and a half)
+    goes; else its text and key are cleaned. Returns (ids to delete,
+    (text, key, id) to update)."""
+    clean_of: dict[tuple, list[float | None]] = {}
+    for _id, chat, sender, text, sent, _key in rows:
+        if clean_slack_text(text) == text:
+            clean_of.setdefault((chat, sender, text), []).append(sent)
+    drop, fix = [], []
+    for rid, chat, sender, text, sent, key in rows:
+        clean = clean_slack_text(text)
+        if clean == text:
+            continue
+        others = clean_of.get((chat, sender, clean), [])
+        if not clean or any(o is None or sent is None or abs(o - sent) < 36 * 3600
+                            for o in others):
+            drop.append(rid)
+            continue
+        parts = key.split("|")
+        fix.append((clean, "|".join(parts[:4] + [clean[:300]]), rid))
+        clean_of.setdefault((chat, sender, clean), []).append(sent)
+    return drop, fix
 
 
 def is_me(sender: str | None) -> bool:
