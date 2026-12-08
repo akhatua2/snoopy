@@ -33,32 +33,55 @@ _MAX_FILES = 30
 KINDS = ("commit", "merge", "pull", "rebase", "cherry-pick", "revert")
 
 
-def git_dir(start: str | Path) -> tuple[Path, Path, Path] | None:
+def _git_at(d: Path) -> tuple[Path, Path, Path] | None | bool:
+    """The repo whose work tree is ``d``; None if ``d`` has no .git; False
+    if it has one that isn't a repo."""
+    dot = d / ".git"
+    try:
+        if dot.is_dir():
+            return d, dot, dot
+        if not dot.is_file():
+            return None
+        line = dot.read_text(errors="replace").strip()
+        if not line.startswith("gitdir:"):
+            return False
+        gd = Path(line[7:].strip())
+        gd = gd if gd.is_absolute() else (d / gd).resolve()
+        common = gd
+        cf = gd / "commondir"
+        if cf.is_file():
+            c = Path(cf.read_text().strip())
+            common = c if c.is_absolute() else (gd / c).resolve()
+        return d, gd, common
+    except OSError:
+        return False
+
+
+def git_dir(start: str | Path, cache: dict | None = None) -> tuple[Path, Path, Path] | None:
     """(work tree, its git dir, the common git dir) of the repo holding
-    ``start``. A worktree's .git is a file naming its own git dir."""
+    ``start``. A worktree's .git is a file naming its own git dir. ``cache``
+    keeps the answer for each folder looked at, so folders that share
+    parents are checked once."""
+    cache = {} if cache is None else cache
     p = Path(start)
+    walked = []
+    found = None
     for d in [p, *p.parents]:
-        dot = d / ".git"
-        try:
-            if dot.is_dir():
-                return d, dot, dot
-            if dot.is_file():
-                line = dot.read_text(errors="replace").strip()
-                if not line.startswith("gitdir:"):
-                    return None
-                gd = Path(line[7:].strip())
-                gd = gd if gd.is_absolute() else (d / gd).resolve()
-                common = gd
-                cf = gd / "commondir"
-                if cf.is_file():
-                    c = Path(cf.read_text().strip())
-                    common = c if c.is_absolute() else (gd / c).resolve()
-                return d, gd, common
-        except OSError:
-            return None
+        if d in cache:
+            found = cache[d]
+            break
+        walked.append(d)
+        got = _git_at(d)
+        if got is False:
+            break
+        if got:
+            found = got
+            break
         if d == Path.home() or d == d.parent:
-            return None
-    return None
+            break
+    for d in walked:
+        cache[d] = found
+    return found
 
 
 def parse_line(line: str) -> tuple[str, str, float, str] | None:
@@ -176,7 +199,8 @@ class GitCollector(BaseCollector):
         self._repos: dict[str, list[str]] = json.loads(row[0][0]) if row else {}
         self._mtimes: dict[str, float] = {}
         self._next_find = 0.0
-        self._found_to = 0.0 if not row else time.time() - _FIND_S * 2
+        # First run: folders used in the last 90 days.
+        self._found_to = time.time() - (_FIND_S * 2 if row else 90 * 86400)
         # Back to when Snoopy started recording files.
         first = self.db.query("SELECT MIN(timestamp) FROM file_events")[0][0]
         self._since = first or time.time() - 86400
@@ -190,16 +214,14 @@ class GitCollector(BaseCollector):
         dirs |= {d for (d,) in self.db.query(
             "SELECT DISTINCT cwd FROM claude_events WHERE timestamp >= ?", (self._found_to,))}
         self._found_to = now
-        seen_roots: set[str] = set()
+        cache: dict = {}
+        library = str(Path.home() / "Library") + os.sep
         new = 0
-        for d in sorted(x for x in dirs if x):
-            if any(d == r or d.startswith(r + os.sep) for r in seen_roots):
-                continue
-            got = git_dir(d)
+        for d in sorted(x for x in dirs if x and not x.startswith(library)):
+            got = git_dir(d, cache)
             if not got:
                 continue
             root, gd, common = got
-            seen_roots.add(str(root))
             if str(root) not in self._repos:
                 self._repos[str(root)] = [str(gd), str(common)]
                 new += 1
