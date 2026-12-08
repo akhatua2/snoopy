@@ -29,7 +29,7 @@ import time
 import snoopy.config as config
 from snoopy import journal
 from snoopy.collectors.base import BaseCollector
-from snoopy.understand import day, high, mail, mid, notes, slices, story
+from snoopy.understand import day, high, ledger, mail, mid, notes, people, slices, story
 from snoopy.understand.provider import get_provider
 
 log = logging.getLogger(__name__)
@@ -107,6 +107,10 @@ class Understander:
                 data.warm(self.conn, dt.date.fromtimestamp(now).isoformat(), now)
         except Exception as e:  # noqa: BLE001 - keep the daemon alive
             log.warning("[understand] slices pass failed: %s", e)
+        # To do, Done and people's threads read the same items; each keeps its own
+        # pace and never blocks the rest.
+        done["ledger"] = ledger.update(self.conn, self.provider, now)
+        done["people"] = people.update(self.conn, self.provider, now)
         if now - self.failed_at < _BACKOFF_S:
             return done
         try:

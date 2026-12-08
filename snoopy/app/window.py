@@ -118,6 +118,22 @@ class _Bridge(NSObject):
             t = data.thread(self.conn, now)
             t["shots"] = data.frame_urls(self.conn, t["shots"])
             t["icons"] = {a: u for a in t.pop("apps") if (u := _icon_url(a))}
+            t["faces"] = data.faces(self.conn, sorted({p for r in t["rows"] for p in r["people"]}))
+            return t
+        if op == "people":
+            names = data.people_list(self.conn, now)
+            return {"names": names, "faces": data.faces(self.conn, names)}
+        if op == "person":
+            t = data.person(self.conn, str(args.get("name", "")), now)
+            apps = {m[3] for x in t["talks"] for m in x["msgs"] if m[3]}
+            t["icons"] = {a: u for a in apps if (u := _icon_url(a))}
+            t["faces"] = data.faces(self.conn, [t["name"]])
+            return t
+        if op == "ledger":
+            return data.ledger(self.conn, now)
+        if op == "leisure":
+            t = data.leisure(self.conn, now)
+            t["icons"] = {a: u for a in t.pop("apps") if (u := _icon_url(a))}
             return t
         if op == "frame":
             f = data.frame(self.conn, int(args["id"]), int(args.get("px", 480)))

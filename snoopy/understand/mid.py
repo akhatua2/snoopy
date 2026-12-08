@@ -250,7 +250,26 @@ def people_map(conn) -> dict[str, str]:
         out.update(dict(conn.execute("SELECT name, same_as FROM mid_people")))
     except sqlite3.OperationalError:
         pass
-    return out
+    return split_namesakes(out)
+
+
+def split_namesakes(aliases: dict[str, str]) -> dict[str, str]:
+    """Undo merges of different people who share a short name.
+
+    "Daniel Fried" and "Daniel Cudzich" both mapped to "Daniel" are two
+    people; each keeps their full name rather than being folded together.
+    """
+    def surname(n: str) -> str:
+        w = n.split()
+        ok = len(w) >= 2 and all(x.replace("-", "").replace("'", "").isalpha() for x in w)
+        return w[-1].lower() if ok else ""
+    by: dict[str, set[str]] = {}
+    for k in aliases:
+        if surname(k):
+            by.setdefault(_person(k, aliases), set()).add(surname(k))
+    clash = {p for p, s in by.items() if len(s) > 1}
+    return {k: (k if surname(k) and _person(k, aliases) in clash else v)
+            for k, v in aliases.items()}
 
 
 def _person(name: str, aliases: dict[str, str]) -> str:

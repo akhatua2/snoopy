@@ -273,9 +273,13 @@ def thread(conn: sqlite3.Connection, now: float, n_days: int = 3) -> dict:
         ps.sort(key=lambda p: p["start"])
         stretches = _nest_during(ps)
         fg = [p for p in ps if p["minutes"] >= 2] or ps
-        row = {"uid": u, "title": meta["title"], "summary": meta.get("headline", ""),
+        day = meta.get("day") or (dt.datetime.fromtimestamp(ps[0]["start"])
+                                  - dt.timedelta(hours=4)).date().isoformat()
+        row = {"uid": u, "day": day, "title": meta["title"],
+               "summary": meta.get("headline", ""),
                "kind": meta.get("kind", "doing"), "start": ps[0]["start"],
-               "end": max(p["end"] for p in ps), "last": max(p["start"] for p in fg),
+               "end": min(max(p["end"] for p in ps), meta.get("end") or 1e12),
+               "last": max(p["start"] for p in fg),
                "minutes": round(sum(p["minutes"] for p in ps)), "place": ps[0].get("place", ""),
                "people": list(dict.fromkeys(x for p in ps for x in p.get("people", [])))[:6],
                "apps": list(dict.fromkeys(x for p in ps for x in p["apps"]))[:4],
@@ -291,7 +295,7 @@ def thread(conn: sqlite3.Connection, now: float, n_days: int = 3) -> dict:
             t = by_uid.get(ln["to"])
             ln["title"], ln["at"] = (t["title"], t["start"]) if t else ("", 0)
         r["links"] = [ln for ln in r["links"] if ln["title"]]
-    rows.sort(key=lambda r: r["start"])   # in the order things happened
+    rows.sort(key=lambda r: (r["day"], r["start"]))   # by day, then in the order things happened
     along.sort(key=lambda r: r["start"])
     read, waiting = slices.progress(conn, dt.date.fromtimestamp(now))
     return {"rows": rows, "alongside": along, "shots": shots, "apps": sorted(apps),
@@ -320,6 +324,46 @@ def _nest_during(ps: list[dict]) -> list[dict]:
                    else min(abs(p["start"] - h["start"]), abs(p["start"] - h["end"])))
         host["during"].append(p)
     return main
+
+
+def faces(conn: sqlite3.Connection, people: list[str]) -> dict[str, str]:
+    """Contacts photos for the people a page names, by the name it shows."""
+    from snoopy.app import faces as f
+    from snoopy.understand import people as pp
+    out = {}
+    for p in people:
+        u = f.url(pp._names(conn, p))
+        if u:
+            out[p] = u
+    return out
+
+
+def people_list(conn: sqlite3.Connection, now: float) -> list[str]:
+    from snoopy.understand import people
+    return people.top(conn, now)
+
+
+def person(conn: sqlite3.Connection, name: str, now: float) -> dict:
+    """One person's conversations of the last few days, oldest first."""
+    from snoopy.understand import people
+    return {"name": name, "talks": people.thread(conn, name, now)}
+
+
+def ledger(conn: sqlite3.Connection, now: float) -> dict:
+    """To do (open first, by when they're due, then the ones done) and Done."""
+    from snoopy.understand import ledger as lg
+    floor = now - lg.KEEP_DAYS * 86400
+    todo = [e for e in lg.entries(conn, "todo") if (e["ts"] or e["added"]) >= floor
+            or e["status"] == "open"]
+    done = [e for e in lg.entries(conn, "done") if (e["ts"] or e["added"]) >= floor]
+    return {"todo": [e for e in todo if e["status"] == "open"],
+            "ticked": [e for e in todo if e["status"] == "done"], "done": done}
+
+
+def leisure(conn: sqlite3.Connection, now: float) -> dict:
+    from snoopy.understand import leisure as ls
+    days = ls.days(conn, now)
+    return {"days": days, "apps": sorted({a for d in days for r in d["rows"] for a in r["apps"]})}
 
 
 def open_conn() -> sqlite3.Connection:
