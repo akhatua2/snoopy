@@ -1571,10 +1571,15 @@ class StatusBarController(NSObject):
         if url:
             AppKit.NSWorkspace.sharedWorkspace().openURL_(AppKit.NSURL.URLWithString_(url))
         else:
-            import snoopy.config as config
-            AppKit.NSWorkspace.sharedWorkspace().openURL_(
-                AppKit.NSURL.fileURLWithPath_(str(config.LOG_PATH)))
+            # Nothing for the user to grant, so the fix is to start recording
+            # afresh, never to show them a log file.
+            threading.Thread(target=self._restart_daemon_bg, daemon=True).start()
         self._hide()
+
+    @staticmethod
+    def _restart_daemon_bg():
+        subprocess.run(["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{_PLIST_LABEL}"],
+                       capture_output=True)
 
     def onOpenJournal_(self, _sender):
         self._hide()

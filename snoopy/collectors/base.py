@@ -151,4 +151,9 @@ class BaseCollector(abc.ABC):
             except Exception as e:
                 log.exception("[%s] collection error", self.name)
                 self._record_run(False, f"{type(e).__name__}: {e}")
-            self._stop_event.wait(timeout=self.interval)
+            # Wait by the wall clock in short steps: a plain wait doesn't count
+            # time the Mac slept, so a 30-minute collector would sit idle for
+            # up to half an hour after waking.
+            due = time.time() + self.interval
+            while not self._stop_event.is_set() and (left := due - time.time()) > 0:
+                self._stop_event.wait(timeout=min(left, 60.0))
