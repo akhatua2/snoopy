@@ -243,8 +243,11 @@ def run_statuses(conn: sqlite3.Connection, now: float | None = None) -> list[Run
         interval = float(st.get("interval") or 60)
         # Status is persisted at most every 5 min, plus the loop interval.
         allowed = max(3 * interval, 1800)
-        if last_err and (last_ok is None or last_err > last_ok):
-            status = "erroring"
+        errs = int(st.get("errors_since_ok") or 0)
+        flapping = int(st.get("recent_errors") or 0) >= 5   # half of the last 10 runs
+        if last_err and (last_ok is None or last_err > last_ok) \
+                and (errs >= 2 or last_ok is None or now - last_ok > allowed) or flapping:
+            status = "erroring"  # one failed run between good ones is a blip
         elif alive and (last_ok is None or now - last_ok > allowed):
             status = "not_running"
         else:

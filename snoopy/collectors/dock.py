@@ -14,6 +14,7 @@ import time
 
 import snoopy.config as config
 from snoopy.buffer import Event
+from snoopy.collectors import permissions
 from snoopy.collectors.base import BaseCollector
 
 log = logging.getLogger(__name__)
@@ -29,6 +30,8 @@ def _fetch_dock_items() -> list[dict] | None:
     except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
         return None
 
+    permissions.note("Accessibility", "Dock",
+                     result.returncode != permissions.EXIT_NO_PERMISSION)
     if result.returncode != 0 or not result.stdout.strip():
         return None
 

@@ -42,15 +42,27 @@ def _await(start: Callable[[Callable[..., None]], Any]) -> tuple | None:
     return box[0]
 
 
+# Why the last shareable_content() call came back empty, for the log.
+last_error = ""
+
+
 def shareable_content():
-    """On-screen displays and windows, or None if screen recording is denied."""
+    """On-screen displays and windows, or None if screen recording is denied
+    (or the system didn't answer); `last_error` then says which."""
+    global last_error
     res = _await(
         lambda h: SCK.SCShareableContent
         .getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler_(
             True, True, h)
     )
-    if not res or res[1] is not None:
+    if not res:
+        last_error = f"no answer from ScreenCaptureKit in {_TIMEOUT_S:.0f}s"
         return None
+    if res[1] is not None:
+        err = res[1]
+        last_error = f"{err.domain()} {err.code()}: {err.localizedDescription()}"
+        return None
+    last_error = ""
     return res[0]
 
 

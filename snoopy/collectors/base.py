@@ -10,6 +10,7 @@ import time
 from typing import Any
 
 from snoopy.buffer import EventBuffer
+from snoopy.collectors import permissions
 from snoopy.db import Database
 
 log = logging.getLogger(__name__)
@@ -32,6 +33,8 @@ class BaseCollector(abc.ABC):
         self.db = db
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()
+        # (permission, subject) pairs macOS refused and hasn't granted since.
+        self._refused: set[tuple[str, str]] = set()
 
     # ── abstract ────────────────────────────────────────────────────────
     @abc.abstractmethod
@@ -90,7 +93,8 @@ class BaseCollector(abc.ABC):
         if st is None:
             st = self._run_status = {
                 "last_ok": None, "last_error": None, "error": "",
-                "errors_since_ok": 0, "_saved": 0.0, "_saved_ok": None,
+                "errors_since_ok": 0, "recent_errors": 0, "_saved": 0.0, "_saved_ok": None,
+                "_recent": [],
             }
         if ok:
             st["last_ok"] = now
@@ -99,8 +103,14 @@ class BaseCollector(abc.ABC):
             st["last_error"] = now
             st["error"] = error[:300]
             st["errors_since_ok"] += 1
-        # Persist on ok<->error transitions, otherwise at most every 5 min.
-        if st["_saved_ok"] is not ok or now - st["_saved"] > self._RUN_STATUS_PERSIST_S:
+        # Failures among the last 10 runs, so one that keeps flapping between
+        # failing and working still shows up.
+        st["_recent"] = (st["_recent"] + [not ok])[-10:]
+        st["recent_errors"] = sum(st["_recent"])
+        # Persist on ok<->error transitions and on the second failure in a
+        # row (when a failure stops being a blip), otherwise every 5 min.
+        if st["_saved_ok"] is not ok or st["errors_since_ok"] == 2 \
+                or now - st["_saved"] > self._RUN_STATUS_PERSIST_S:
             st["_saved"], st["_saved_ok"] = now, ok
             public = {k: v for k, v in st.items() if not k.startswith("_")}
             public["interval"] = self.interval
@@ -119,12 +129,17 @@ class BaseCollector(abc.ABC):
         log.warning("[%s] %s", self.name, message)
 
     def _take_cycle_error(self) -> str | None:
-        return self._cycle_error
+        """This cycle's failure: its own error, else a refused permission
+        (which stays a failure every cycle until it's granted)."""
+        for key, granted in permissions.take().items():
+            (self._refused.discard if granted else self._refused.add)(key)
+        return self._cycle_error or permissions.message(self._refused) or None
 
     # ── internal ────────────────────────────────────────────────────────
     def _run_loop(self) -> None:
         while not self._stop_event.is_set():
             self._cycle_error: str | None = None
+            permissions.take()
             try:
                 self.collect()
                 # Read back via a method: collect() may have set it.

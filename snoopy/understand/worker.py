@@ -12,7 +12,9 @@ Every pass (`UNDERSTAND_INTERVAL`, 90 s) it does two things, cheapest first:
 3. Rows. Today's threads (one per person, channel, project or page; see
    snoopy.understand.day) are grouped by one call into the few rows of the
    Today timeline, at once when a new thread appears, otherwise at most every
-   `SESSION_RELABEL_S`. Without an API key
+   `SESSION_RELABEL_S`. A small copy of each screenshot a row shows is
+   kept for good, and past days without rows get them, one day per pass.
+   Without an API key
 the worker does nothing. After a failed call it waits `_BACKOFF_S` before
 trying again, so a bad key or an outage costs one request, not one per pass.
 """
@@ -82,6 +84,8 @@ class Understander:
                                              load_image=self.load_image)
             done["labels"] = self._label(now)
             done["labels"] += day.label_rows(self.conn, self.provider, _midnight(now), now)
+            day.keep_thumbs(self.conn, day.today_rows(self.conn, now))
+            done["labels"] += day.backfill(self.conn, self.provider, now)
         except Exception as e:  # noqa: BLE001 - keep the daemon alive
             self.failed_at = now
             log.warning("[understand] pass failed, pausing %d min: %s", _BACKOFF_S // 60, e)

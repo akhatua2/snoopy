@@ -32,6 +32,7 @@ PID_PATH = DATA_DIR / "snoopy.pid"
 
 # ── Collection intervals (seconds) ────────────────────────────────────
 WINDOW_INTERVAL = 2
+WINDOW_CHECKPOINT_S = 120  # a window open this long is written out, then continued
 WINDOW_ACTIVE_IDLE_S = 60  # input within this window counts as active time
 WINDOW_SLEEP_GAP_S = 30   # a longer gap between polls means the Mac slept
 WINDOW_EXCLUDED_APPS = frozenset({"loginwindow", "ScreenSaverEngine"})
