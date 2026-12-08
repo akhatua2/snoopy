@@ -240,10 +240,29 @@ class TestWhatsAppCollector:
         with patch("snoopy.collectors.whatsapp._whatsapp_is_frontmost", return_value=True), \
              patch("snoopy.collectors.whatsapp._fetch_whatsapp", return_value=data) as mock_fetch:
             c.collect()
-            c.collect()
+            c.collect()   # same chat open: only the cheap header read
 
-        assert mock_fetch.call_count == 1
+        assert [call.args for call in mock_fetch.call_args_list] == [(), ("header",)]
         assert buf.push.call_count == 1
+
+    def test_switching_chats_scrapes_at_once(self):
+        c, buf = _make_collector()
+        first = _sample_data()
+        second = _sample_data()
+        second["chat_name"] = "Bob"
+        second["messages"] = [{"sender": "Bob", "text": "yo", "timestamp": "4:40 PM"}]
+
+        def fetch(mode="messages"):
+            if mode == "header":
+                return {"chat_name": "Bob"}
+            return first if c._last_chat == "" else second
+        with patch("snoopy.collectors.whatsapp._whatsapp_is_frontmost", return_value=True), \
+             patch("snoopy.collectors.whatsapp._fetch_whatsapp", side_effect=fetch):
+            c.collect()
+            c.collect()   # two seconds later, another chat is open
+
+        assert buf.push.call_count == 2
+        assert buf.push.call_args[0][0].values[1] == "Bob"
 
     def test_focus_out_final_scrape(self):
         c, buf = _make_collector()

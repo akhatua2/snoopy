@@ -357,6 +357,13 @@ func checkSlack(outFile: String?) {
 
 // ── CLI ──────────────────────────────────────────────────────────────
 
+// macOS hasn't granted Accessibility: say so (exit 77, EX_NOPERM) rather
+// than print an empty result that looks like nothing on screen.
+if !AXIsProcessTrusted() {
+    FileHandle.standardError.write("no accessibility permission\n".data(using: .utf8)!)
+    exit(77)
+}
+
 let args = CommandLine.arguments
 let command = args.count > 1 ? args[1] : "messages"
 let outFile: String? = args.count > 2 ? args[2] : nil

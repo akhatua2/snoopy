@@ -25,6 +25,7 @@ from AppKit import NSRunningApplication, NSWorkspace
 
 import snoopy.config as config
 from snoopy.buffer import Event
+from snoopy.collectors import permissions
 from snoopy.collectors.base import BaseCollector
 from snoopy.collectors.system import _input_idle_s, _is_screen_locked, display_asleep
 from snoopy.screen import sck
@@ -125,8 +126,11 @@ class ScreenCollector(BaseCollector):
     def _shoot(self, front: Win, windows: list[Win], trigger: str, now: float,
                idle: float) -> None:
         content = sck.shareable_content()
+        allowed = content is not None or bool(Quartz.CGPreflightScreenCaptureAccess())
+        permissions.note("Screen Recording", "Snoopy", allowed)
         if content is None:
-            self.soft_error("no screen content (Screen Recording permission?)")
+            if allowed:
+                self.soft_error(f"no screen content ({sck.last_error or 'no answer'})")
             return
         private = self._private.private_ids(windows)
         if front.wid in private:

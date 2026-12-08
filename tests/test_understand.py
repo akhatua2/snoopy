@@ -25,7 +25,7 @@ class FakeModel:
         self.fail = fail
         self.last_usage = Usage(100, 10)
 
-    def json(self, prompt, schema, schema_name, images=()):
+    def json(self, prompt, schema, schema_name, images=(), **_kw):
         self.calls.append((schema_name, len(images)))
         if self.fail:
             raise ModelError("HTTP 401: bad key")
@@ -86,6 +86,15 @@ class TestRuns:
         runs = notes.pending_runs(conn, T0 + 61)
         assert [(r.app, len(r.frames), r.ready) for r in runs] == [
             ("Code", 2, True), ("Slack", 1, False)]
+
+    def test_a_long_window_written_in_pieces_is_not_a_switch(self, conn):
+        window(conn, T0 - 10, "Code", 120, title="main.py")
+        frame(conn, T0, "Code")
+        frame(conn, T0 + 60, "Code")
+        window(conn, T0 + 110, "Code", 120, title="main.py")   # same window, next piece
+        assert not notes.pending_runs(conn, T0 + 120, open_wait_s=600)[0].ready
+        window(conn, T0 + 230, "Slack", 30, title="general")   # a real switch
+        assert notes.pending_runs(conn, T0 + 240, open_wait_s=600)[0].ready
 
     def test_open_run_waits_then_is_ready(self, conn):
         frame(conn, T0, "Code")
@@ -230,16 +239,119 @@ def sent(conn, ts, contact, text="hi"):
                  (ts, contact, text, contact))
 
 
+def mail(conn, ts, sender, subject):
+    conn.execute("INSERT INTO mail_events (timestamp, mailbox, message_id, sender, subject, "
+                 "is_from_me) VALUES (?, 'INBOX', ?, ?, ?, 0)", (ts, int(ts), sender, subject))
+
+
 def keys(conn, end):
     return [(t.key, round(t.active_s)) for t in day.build_threads(conn, T0 - 3600, end)]
 
 
 class TestDay:
-    def test_same_person_hours_apart_is_one_thread_two_people_are_two(self, conn):
+    def test_same_person_later_is_a_new_sitting_two_people_are_two(self, conn):
         window(conn, T0, "Messages", 120, title="Sourabh Daroji")
         window(conn, T0 + 120, "Messages", 120, title="Rahul Vasanth")
+        window(conn, T0 + 600, "Messages", 120, title="Sourabh Daroji")   # same sitting
         window(conn, T0 + 4 * 3600, "Messages", 120, title="Sourabh Daroji")
-        assert keys(conn, T0 + 5 * 3600) == [("chat:Sourabh", 240), ("chat:Rahul Vasanth", 120)]
+        assert keys(conn, T0 + 5 * 3600) == [
+            ("chat:Sourabh", 240), ("chat:Rahul Vasanth", 120), ("chat:Sourabh@13:00", 120)]
+
+    def test_a_dm_with_a_group_member_right_after_the_group_is_one_thread(self, conn):
+        for i, who in enumerate(["Sourabh Daroji", "+16282907316"]):
+            conn.execute("INSERT INTO message_events (timestamp, contact, chat_name, "
+                         "is_from_me, content_preview) VALUES (?, ?, 'Big Models', 0, 'hm')",
+                         (T0 + i, who))
+        window(conn, T0, "Messages", 300, title="Big Models")
+        window(conn, T0 + 400, "Messages", 300, title="Sourabh Daroji")
+        window(conn, T0 + 3 * 3600, "Messages", 300, title="Sourabh Daroji")  # hours later
+        threads = day.build_threads(conn, T0 - 60, T0 + 4 * 3600)
+        assert [(t.key, t.also) for t in threads] == [
+            ("chat:Big Models", ["Sourabh"]), ("chat:Sourabh@12:00", [])]
+
+    def test_a_dm_merged_into_its_group_keeps_its_stored_row(self, conn):
+        conn.execute("INSERT INTO message_events (timestamp, contact, chat_name, is_from_me, "
+                     "content_preview) VALUES (?, 'Sourabh Daroji', 'Big Models', 0, 'hm')",
+                     (T0,))
+        window(conn, T0 + 400, "Messages", 300, title="Sourabh Daroji")
+        day.ensure_schema(conn)
+        conn.execute("INSERT INTO day_rows (day, position, headline, threads, apps, start_ts) "
+                     "VALUES (?, 0, 'Texted Sourabh', '[\"chat:Sourabh\"]', '[]', ?)",
+                     (dt.date.fromtimestamp(T0).isoformat(), T0))
+        window(conn, T0, "Messages", 300, title="Big Models")   # the group shows up later
+        (row,) = day.rows_for(conn, dt.date.fromtimestamp(T0), T0 + 900)
+        assert round(sum(row.minutes)) == 10          # still found, under the group
+
+    def test_brief_pages_on_one_site_bundle_but_a_real_page_keeps_its_key(self, conn):
+        window(conn, T0, "Google Chrome", 120, title="PR 1")
+        for i in range(3):
+            conn.execute("INSERT INTO browser_events (timestamp, url, title, browser, "
+                         "visit_duration_s) VALUES (?, ?, ?, 'chrome', 5)",
+                         (T0 + 3 * 3600 + 10 * i, f"https://github.com/p{i}", f"P{i}"))
+        conn.execute("INSERT INTO browser_events (timestamp, url, title, browser, "
+                     "visit_duration_s) VALUES (?, 'https://github.com/pr1', 'PR 1', "
+                     "'chrome', 1)", (T0 - 5,))
+        assert [k for k, _s in keys(conn, T0 + 4 * 3600)] == ["web:PR 1"]  # bundle too brief
+
+    def test_a_localhost_side_trip_with_mail_doesnt_crash(self, conn):
+        window(conn, T0, "Messages", 120, title="Sourabh Daroji")
+        conn.execute("INSERT INTO browser_events (timestamp, url, title, browser, "
+                     "visit_duration_s) VALUES (?, 'http://localhost:3000/', 'App', 'chrome', 5)",
+                     (T0 + 130,))
+        mail(conn, T0 + 135, "noreply@example.com", "Your receipt")
+        window(conn, T0 + 150, "Messages", 120, title="Sourabh Daroji")
+        assert keys(conn, T0 + 400)[0][0] == "chat:Sourabh"
+
+    def test_an_email_handle_isnt_mistaken_for_a_sitting(self, conn):
+        window(conn, T0, "Messages", 60, title="foo@icloud.com")
+        window(conn, T0 + 4 * 3600, "Messages", 60, title="foo@icloud.com")
+        assert [k for k, _s in keys(conn, T0 + 5 * 3600)] == ["chat:foo@icloud.com"]
+
+    def test_a_whatsapp_window_is_cut_where_the_chat_changed(self, conn):
+        for ts, chat in ((T0, "Mango"), (T0 + 90, "Ayush, Nirvan & Shreyans")):
+            conn.execute("INSERT INTO whatsapp_events (timestamp, chat_name, messages) "
+                         "VALUES (?, ?, '[]')", (ts, chat))
+        window(conn, T0, "WhatsApp", 120)
+        assert keys(conn, T0 + 200) == [("chat:Mango", 90)]   # the 30 s after is too brief
+
+    def test_watching_counts_time_in_front_not_keystrokes(self, conn):
+        conn.execute("INSERT INTO window_events (timestamp, app_name, window_title, duration_s, "
+                     "active_s) VALUES (?, 'Google Chrome', ?, 3000, 0)",
+                     (T0, "\u2068The Iron Throne\u2069 \u2022 HBO\xa0Max"))
+        (t,) = day.build_threads(conn, T0 - 60, T0 + 4000)
+        assert (t.kind, t.name, round(t.active_s)) == ("watching", "The Iron Throne", 3000)
+
+    def test_passing_through_a_chat_app_isnt_chatting(self, conn):
+        window(conn, T0, "Messages", 120, title="Mangs")
+        window(conn, T0 + 4 * 3600, "Messages", 6, title="Mangs")    # opened, moved on
+        (t,) = day.build_threads(conn, T0 - 60, T0 + 5 * 3600)
+        assert (t.key, round(t.active_s)) == ("chat:Mangs", 120)
+        assert sum(t.minutes[12:]) == 0
+
+    def test_two_short_catch_ups_with_one_person_stay_one_thread(self, conn):
+        window(conn, T0, "Messages", 60, title="Mangs")
+        window(conn, T0 + 4 * 3600, "Messages", 60, title="Mangs")
+        assert keys(conn, T0 + 5 * 3600) == [("chat:Mangs", 120)]
+
+    def test_an_errand_between_their_message_and_your_reply_joins_the_chat(self, conn):
+        # "can you try these" by email, five event pages the window log
+        # missed, then "Done": one thread with Rahul, the pages and the mail.
+        conn.execute("INSERT INTO message_events (timestamp, contact, chat_name, is_from_me, "
+                     "content_preview) VALUES (?, ?, ?, 0, 'sent you 5 more')",
+                     (T0, "Rahul Vasanth", "Rahul Vasanth"))
+        window(conn, T0, "Messages", 5, title="Rahul Vasanth")
+        mail(conn, T0 + 2, "Rahul Vasanth <r@x.com>", "can you try these")
+        for i, page in enumerate(["Yacht Party · Luma", "Agent Gala · Luma", "Dinner · Luma"]):
+            conn.execute("INSERT INTO browser_events (timestamp, url, title, browser, "
+                         "visit_duration_s) VALUES (?, ?, ?, 'chrome', 5)",
+                         (T0 + 30 + 10 * i, f"https://luma.com/e{i}", page))
+        mail(conn, T0 + 50, "x@calendar.luma-mail.com", "Registration pending approval")
+        sent(conn, T0 + 120, "Rahul Vasanth", "Done")
+        (t,) = day.build_threads(conn, T0 - 60, T0 + 300)
+        assert t.key == "chat:Rahul Vasanth"
+        assert any(x.startswith("side trip: luma.com (Yacht Party") for x in t.evidence)
+        assert "email from Rahul Vasanth: can you try these" in t.evidence
+        assert any("Registration pending approval" in x for x in t.evidence)
 
     def test_a_short_search_mid_chat_joins_the_chat_an_interruption_does_not(self, conn):
         window(conn, T0, "Messages", 120, title="Sourabh Daroji")
@@ -294,7 +406,7 @@ class TestDay:
         window(conn, T0 + 120, "Mail", 60, title="Inbox")
 
         class Picky(FakeModel):
-            def json(self, prompt, schema, schema_name, images=()):
+            def json(self, prompt, schema, schema_name, images=(), **_kw):
                 self.calls.append(prompt)
                 if "R1." not in prompt:      # first pass: Sourabh only, Mail left out
                     return {"rows": [{"row": "new", "headline": "Texted Sourabh about x",
@@ -319,10 +431,52 @@ class TestDay:
         conn.execute("INSERT INTO claude_events (timestamp, session_id, message_type, cwd) "
                      "VALUES (?, 's', 'user', '/x/snoopy')", (T0 + 10,))
         frame(conn, T0 + 100, "Claude")
-        frame(conn, T0 + 302, "Messages")       # taken as you switched away
+        frame(conn, T0 + 302, "Messages", title="Sourabh Daroji")  # as you switched away
         by_key = {t.key: t for t in day.build_threads(conn, T0 - 60, T0 + 400)}
         assert day._frame(conn, [by_key["work:snoopy"]])[0] == T0 + 100
         assert day._frame(conn, [by_key["chat:Sourabh"]])[0] == T0 + 302
+
+    def test_past_days_are_backfilled_once_newest_first(self, conn):
+        window(conn, T0 - 2 * 86400, "Messages", 120, title="Sourabh Daroji")
+        window(conn, T0 - 3 * 86400, "Messages", 120, title="Rahul Vasanth")
+        model = FakeModel()
+        assert day.backfill(conn, model, T0) == 1
+        two_ago = (dt.date.fromtimestamp(T0) - dt.timedelta(2)).isoformat()
+        assert day.days_with_rows(conn) == [two_ago]
+        assert day.backfill(conn, model, T0) == 1           # then the day before
+        assert day.backfill(conn, model, T0) == 0           # nothing left
+        (row,) = day.rows_for(conn, dt.date.fromtimestamp(T0 - 3 * 86400), T0)
+        assert row.threads == ["chat:Rahul Vasanth"]
+
+    def test_a_shown_screenshot_outlives_pruning(self, conn, tmp_path, monkeypatch):
+        import AppKit
+        monkeypatch.setattr(day.config, "DATA_DIR", tmp_path)
+        img = AppKit.NSImage.alloc().initWithSize_((64, 40))
+        img.lockFocus()
+        AppKit.NSColor.redColor().set()
+        AppKit.NSRectFill(((0, 0), (64, 40)))
+        img.unlockFocus()
+        png = tmp_path / "f.png"
+        AppKit.NSBitmapImageRep.imageRepWithData_(img.TIFFRepresentation()) \
+            .representationUsingType_properties_(AppKit.NSBitmapImageFileTypePNG, None) \
+            .writeToFile_atomically_(str(png), True)
+        window(conn, T0, "Messages", 120, title="Sourabh Daroji")
+        conn.execute("INSERT INTO screen_frames (id, timestamp, trigger, display_id, app_name, "
+                     "path) VALUES (7, ?, 'check', 1, 'Messages', ?)", (T0 + 10, str(png)))
+        day.ensure_schema(conn)
+        conn.execute("INSERT INTO day_rows (day, position, headline, threads, apps, start_ts) "
+                     "VALUES (?, 0, 'Texted', '[\"chat:Sourabh\"]', '[]', ?)",
+                     (dt.date.fromtimestamp(T0).isoformat(), T0))
+        rows = day.today_rows(conn, T0 + 200)
+        assert rows[0].frame == str(png)
+        assert day.keep_thumbs(conn, rows) == 1 and day.thumb_path(7).exists()
+        conn.execute("UPDATE screen_frames SET path = NULL WHERE id = 7")   # pruned
+        assert day.today_rows(conn, T0 + 200)[0].frame == str(day.thumb_path(7))
+
+    def test_unsaved_numbers_are_never_shown(self, conn):
+        window(conn, T0, "Messages", 120, title="+971 56 534 6211")
+        (t,) = day.build_threads(conn, T0 - 60, T0 + 200)
+        assert t.name == "unsaved contact …6211" and "534" not in t.key
 
     def test_rows_can_be_merged(self, conn):
         window(conn, T0, "Messages", 120, title="Sourabh Daroji")

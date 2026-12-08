@@ -94,7 +94,15 @@ def pending_runs(conn: sqlite3.Connection, now: float,
         "SELECT id, timestamp, path, app_name, window_title, display_id FROM screen_frames "
         "WHERE note_id IS NULL AND path IS NOT NULL ORDER BY display_id, timestamp"
     ).fetchall()
-    last_switch = conn.execute("SELECT MAX(timestamp) FROM window_events").fetchone()[0] or 0
+    # When focus last moved to another window. A long stretch in one window
+    # is logged in pieces, so a new row alone doesn't mean a switch.
+    last_switch = conn.execute(
+        """SELECT MAX(timestamp) FROM (
+               SELECT timestamp, app_name, window_title,
+                      LAG(app_name) OVER w AS prev_app, LAG(window_title) OVER w AS prev_title
+               FROM window_events WHERE timestamp > ? WINDOW w AS (ORDER BY timestamp))
+           WHERE app_name IS NOT prev_app OR window_title IS NOT prev_title""",
+        (now - 86400,)).fetchone()[0] or 0
 
     runs: list[Run] = []
     for fid, ts, path, app, title, display in rows:

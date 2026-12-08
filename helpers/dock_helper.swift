@@ -86,6 +86,13 @@ func readDockItems() -> [[String: Any]] {
 
 // ── Output ───────────────────────────────────────────────────────────
 
+// macOS hasn't granted Accessibility: say so (exit 77, EX_NOPERM) rather
+// than print an empty result that looks like nothing on screen.
+if !AXIsProcessTrusted() {
+    FileHandle.standardError.write("no accessibility permission\n".data(using: .utf8)!)
+    exit(77)
+}
+
 let items = readDockItems()
 
 if let data = try? JSONSerialization.data(withJSONObject: items, options: [.sortedKeys]),

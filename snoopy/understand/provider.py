@@ -63,8 +63,9 @@ class OpenAIProvider:
         return self.model
 
     def json(self, prompt: str, schema: dict, schema_name: str,
-             images: Sequence[bytes] = ()) -> dict:
-        """Ask for a JSON object matching `schema`. Images are JPEG bytes."""
+             images: Sequence[bytes] = (), effort: str | None = None) -> dict:
+        """Ask for a JSON object matching `schema`. Images are JPEG bytes;
+        `effort` sets how hard the model reasons (low/medium/high)."""
         content: list[dict] = [{"type": "input_text", "text": prompt}]
         for img in images:
             content.append({
@@ -78,6 +79,8 @@ class OpenAIProvider:
                                 "schema": schema, "strict": True}},
             "service_tier": self.tier,
         }
+        if effort:
+            body["reasoning"] = {"effort": effort}
         t0 = time.monotonic()
         try:
             try:

@@ -17,6 +17,7 @@ from AppKit import NSScreen, NSWorkspace
 
 import snoopy.config as config
 from snoopy.buffer import Event
+from snoopy.collectors import permissions
 from snoopy.collectors.base import BaseCollector
 from snoopy.collectors.system import display_asleep
 
@@ -46,19 +47,28 @@ _CHROMIUM_TAB_SCRIPTS = {
 }
 
 
-def _get_chromium_tab_title(bundle_id: str) -> str:
-    """Get active tab title from a Chromium browser via AppleScript."""
+# osascript's error when macOS hasn't let this app control the browser
+# (System Settings > Privacy & Security > Automation).
+_NOT_AUTHORIZED = "-1743"
+
+
+def _get_chromium_tab_title(bundle_id: str) -> tuple[str, bool]:
+    """(active tab title, allowed) from a Chromium browser via AppleScript.
+    ``allowed`` is False when macOS refused the Automation permission, so the
+    caller can say so rather than log a blank title."""
     script = _CHROMIUM_TAB_SCRIPTS.get(bundle_id)
     if not script:
-        return ""
+        return "", True
     try:
         result = subprocess.run(
             ["osascript", "-e", script],
             capture_output=True, text=True, timeout=1,
         )
-        return result.stdout.strip() if result.returncode == 0 else ""
     except (subprocess.TimeoutExpired, OSError):
-        return ""
+        return "", True
+    if result.returncode == 0:
+        return result.stdout.strip(), True
+    return "", _NOT_AUTHORIZED not in result.stderr
 
 # CGEventSource event type constants
 _kCGEventKeyDown = 10
@@ -113,6 +123,11 @@ class WindowCollector(BaseCollector):
         self._last_tick: float = 0.0
         self._active_s: float = 0.0
 
+    def teardown(self) -> None:
+        """On shutdown or restart, write out the window that's still open:
+        otherwise everything since its last piece is lost."""
+        self._close_current(time.time())
+
     def _tick_active(self, now: float) -> None:
         """Credit the time since the last poll to the current window if the
         user touched keyboard or mouse recently; duration_s alone counts
@@ -156,8 +171,11 @@ class WindowCollector(BaseCollector):
         pid = active.get("NSApplicationProcessIdentifier", 0)
         title, bounds = self._get_frontmost_window_info(pid)
 
+        # Full-screen browser windows (a video, say) have no window name:
+        # ask the browser for the tab (needs the Automation permission).
         if not title and bundle_id in _CHROMIUM_BUNDLE_IDS:
-            title = _get_chromium_tab_title(bundle_id)
+            title, allowed = _get_chromium_tab_title(bundle_id)
+            permissions.note("Automation", app_name, allowed)
 
         # Never record what is open in private / incognito windows
         if title and _PRIVATE_TITLE_RE.search(title):
@@ -176,12 +194,16 @@ class WindowCollector(BaseCollector):
             self._close_current(now)
             return
 
-        # Deduplicate: skip if same app + title
-        if app_name == self._last_app and title == self._last_title:
-            return
-
-        # Title flicker: if same app but new title is empty, keep the real title
-        if app_name == self._last_app and not title and self._last_title:
+        same = app_name == self._last_app and (
+            title == self._last_title
+            or (not title and self._last_title))  # title flicker: keep the real title
+        if same:
+            # A long stretch in one window is written in pieces, so the log
+            # (and the timeline built from it) knows where you are now
+            # rather than only once you switch away.
+            if self._last_ts and now - self._last_ts >= config.WINDOW_CHECKPOINT_S:
+                self._emit_previous(now, _get_keyboard_idle(), _get_mouse_idle())
+                self._last_ts = now
             return
 
         # Snapshot input state at the moment of switch

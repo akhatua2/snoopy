@@ -151,13 +151,18 @@ def test_gather_stats_reports_failing_collectors(stats_db, monkeypatch):
         [
             ("run:window", json.dumps({"last_ok": now - 5, "interval": 5}), now),
             ("run:mail", json.dumps({"last_ok": now - 900, "last_error": now - 5,
-                                     "error": "locked", "interval": 60}), now),
+                                     "error": "locked", "interval": 60,
+                                     "errors_since_ok": 3}), now),
+            # One failed run right after a good one is a blip, not an issue.
+            ("run:screen", json.dumps({"last_ok": now - 30, "last_error": now - 5,
+                                       "error": "no screen content", "interval": 5,
+                                       "errors_since_ok": 1}), now),
         ],
     )
     conn.commit()
 
     stats = menubar.gather_stats(path, now=now, counts=False)
-    assert (stats.collectors_ok, stats.collectors_total) == (1, 2)
+    assert (stats.collectors_ok, stats.collectors_total) == (2, 3)
     assert stats.problems == ("mail", "helper:ax_reader")
     assert stats.events_today is None
 
@@ -189,8 +194,64 @@ class TestDescribeIssue:
         assert title == "Needs Full Disk Access"
         assert (detail, url) == ("Messages, Notifications", _FDA_URL)
 
+    def test_refused_permission_named_with_fix_link(self):
+        from snoopy.collectors import permissions
+        from snoopy.menubar import describe_issue
+        failing = [("window", "Needs Automation access: Google Chrome"),
+                   ("whatsapp", "Needs Accessibility access: WhatsApp"),
+                   ("slack", "Needs Accessibility access: Slack")]
+        assert describe_issue(failing, []) == (
+            "Needs Accessibility access", "Slack, WhatsApp",
+            permissions.SETTINGS_URLS["Accessibility"])
+
     def test_other_failures_and_helpers(self):
         from snoopy.menubar import describe_issue
         assert describe_issue([("zoom", "")], [])[0] == "Zoom isn't recording"
         assert describe_issue([(n, "") for n in "abc"], [])[0] == "3 collectors aren't recording"
         assert describe_issue([], ["slack_helper"])[:2] == ("Missing helper", "slack_helper")
+
+
+def test_day_titles():
+    from datetime import datetime
+
+    from snoopy import menubar
+
+    now = datetime(2026, 12, 7, 15, 0).timestamp()  # a Monday
+    assert menubar.day_title(0, now) == ("Today", "Monday, 7 December")
+    assert menubar.day_title(1, now) == ("Yesterday", "Sunday, 6 December")
+    assert menubar.day_title(3, now) == ("Friday", "4 December")
+    assert menubar.day_title(8, now) == ("29 November", "Sunday")
+
+
+def test_hour_bar_only_where_it_says_something():
+    from snoopy.menubar import TimelineRow, shows_hours
+
+    def row(minutes, now=False):
+        m = [0.0] * 24
+        for h, v in minutes.items():
+            m[h] = v
+        return TimelineRow("9:00", "x", [], m, None, now=now)
+
+    assert not shows_hours(row({9: 4}))                 # a short burst
+    assert not shows_hours(row({9: 10, 10: 8}))         # one stretch, not long
+    assert shows_hours(row({9: 20, 10: 15}))            # went on a long time
+    assert shows_hours(row({9: 3, 15: 2}))              # came back to it later
+    assert shows_hours(row({9: 1}, now=True))           # the one you're in
+
+
+def test_a_flapping_collector_is_flagged():
+    import json
+    import sqlite3
+
+    from snoopy.health import run_statuses
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE collector_state (collector_name TEXT, last_watermark TEXT, "
+                 "updated_at REAL)")
+    conn.execute("CREATE TABLE daemon_health (timestamp REAL, event_type TEXT, details TEXT)")
+    now = time.time()
+    conn.execute("INSERT INTO collector_state VALUES ('run:mail', ?, ?)", (json.dumps(
+        {"last_ok": now - 5, "last_error": now - 10, "errors_since_ok": 0,
+         "recent_errors": 5, "interval": 60}), now))
+    (st,) = run_statuses(conn, now)
+    assert st.status == "erroring"

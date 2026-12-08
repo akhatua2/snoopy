@@ -62,6 +62,28 @@ class TestWindowDurations:
         c.setup()
         return c, clock, state
 
+    def test_a_refused_tab_lookup_is_reported_until_allowed(self, win, monkeypatch):
+        c, clock, _ = win
+        monkeypatch.setattr(window.WindowCollector, "_get_frontmost_window_info",
+                            staticmethod(lambda pid=0: ("", {})))
+        monkeypatch.setattr(window, "_CHROMIUM_BUNDLE_IDS", {"x"})
+        answer = {"v": ("", False)}
+        monkeypatch.setattr(window, "_get_chromium_tab_title", lambda b: answer["v"])
+        c._cycle_error = None
+        c.collect()
+        assert c._take_cycle_error() == "Needs Automation access: Overleaf"
+        monkeypatch.setattr(window.WindowCollector, "_get_frontmost_window_info",
+                            staticmethod(lambda pid=0: ("main.tex", {})))
+        clock["t"] += 2
+        c.collect()                                   # titled: nothing asked
+        assert c._take_cycle_error() == "Needs Automation access: Overleaf"
+        monkeypatch.setattr(window.WindowCollector, "_get_frontmost_window_info",
+                            staticmethod(lambda pid=0: ("", {})))
+        answer["v"] = ("Some tab", True)
+        clock["t"] += 2
+        c.collect()
+        assert c._take_cycle_error() is None
+
     def test_sleep_gap_ends_the_row_at_the_last_poll(self, win, buf, db):
         c, clock, _ = win
         c.collect()
@@ -87,6 +109,18 @@ class TestWindowDurations:
             c.collect()
         buf.flush()
         assert [r[0] for r in _rows(db, "SELECT duration_s FROM window_events")] == [20.0]
+
+    def test_a_long_stretch_in_one_window_is_written_as_it_goes(self, win, buf, db):
+        c, clock, _ = win
+        c.collect()
+        for _ in range(150):  # five minutes in main.tex, no switch
+            clock["t"] += 2
+            c.collect()
+        buf.flush()
+        rows = _rows(db, "SELECT timestamp, duration_s, active_s FROM window_events ORDER BY id")
+        assert [r[1] for r in rows] == [120.0, 120.0]          # the open part follows
+        assert rows[1][0] == rows[0][0] + 120                  # back to back
+        assert all(r[2] == r[1] for r in rows)                 # active the whole time
 
 
 
@@ -217,3 +251,25 @@ class TestContacts:
 
     def test_missing_addressbook_is_empty(self, tmp_path):
         assert messages._build_contact_map(tmp_path / "nope") == {}
+
+
+# ── refused permissions ──────────────────────────────────────────────────
+
+class TestRefusedPermissions:
+    def test_a_helper_refused_accessibility_is_reported(self, monkeypatch):
+        import subprocess
+
+        from snoopy.collectors import permissions, whatsapp
+        refused = subprocess.CompletedProcess([], 77, "", "no accessibility permission")
+        monkeypatch.setattr(whatsapp.subprocess, "run", lambda *a, **k: refused)
+        permissions.take()
+        assert whatsapp._fetch_whatsapp() is None
+        assert permissions.take() == {("Accessibility", "WhatsApp"): False}
+
+    def test_message_names_one_permission_at_a_time(self):
+        from snoopy.collectors import permissions
+        msg = permissions.message({("Automation", "Google Chrome"),
+                                   ("Accessibility", "WhatsApp")})
+        assert msg == "Needs Accessibility access: WhatsApp"
+        assert permissions.parse(msg) == ("Accessibility", "WhatsApp")
+        assert permissions.parse("boom") is None

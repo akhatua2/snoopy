@@ -9,7 +9,9 @@ by content hash to avoid redundant storage.
 Timing strategy:
 - Base interval is 2s (cheap NSWorkspace frontmost check).
 - On focus-in: immediate first scrape.
-- While focused: re-scrape every 10s (AX walk is heavier).
+- While focused: read just the open chat's name every poll (cheap), and
+  re-scrape at once when it changes, so the log knows which chat was open
+  when; otherwise re-scrape every 10s (the full AX walk is heavier).
 - On focus-out: one final scrape to catch last-second activity.
 """
 
@@ -22,6 +24,7 @@ from AppKit import NSWorkspace
 
 import snoopy.config as config
 from snoopy.buffer import Event
+from snoopy.collectors import permissions
 from snoopy.collectors.base import BaseCollector
 
 log = logging.getLogger(__name__)
@@ -37,15 +40,19 @@ def _whatsapp_is_frontmost() -> bool:
     return active.get("NSApplicationBundleIdentifier", "") == _WHATSAPP_BUNDLE
 
 
-def _fetch_whatsapp() -> dict | None:
+def _fetch_whatsapp(mode: str = "messages") -> dict | None:
+    """Run the helper: "messages" for the full scrape, "header" for only the
+    open chat's name."""
     try:
         result = subprocess.run(
-            [str(config.WHATSAPP_HELPER), "messages"],
+            [str(config.WHATSAPP_HELPER), mode],
             capture_output=True, text=True, timeout=10,
         )
     except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
         return None
 
+    permissions.note("Accessibility", "WhatsApp",
+                     result.returncode != permissions.EXIT_NO_PERMISSION)
     if result.returncode != 0 or not result.stdout.strip():
         return None
 
@@ -63,6 +70,7 @@ class WhatsAppCollector(BaseCollector):
         self._last_snapshot_key: str | None = None
         self._was_frontmost: bool = False
         self._last_fetch_ts: float = 0
+        self._last_chat: str = ""
 
     def _emit(self, data: dict) -> None:
         messages = data.get("messages", [])
@@ -105,7 +113,10 @@ class WhatsAppCollector(BaseCollector):
         now = time.time()
 
         if self._was_frontmost and (now - self._last_fetch_ts) < _REFETCH_S:
-            return
+            header = _fetch_whatsapp("header")
+            chat = (header or {}).get("chat_name", "")
+            if not chat or chat == self._last_chat:
+                return  # same chat: the full scrape can wait
 
         self._was_frontmost = True
         self._last_fetch_ts = now
@@ -114,4 +125,5 @@ class WhatsAppCollector(BaseCollector):
         if not data or "error" in data:
             return
 
+        self._last_chat = data.get("chat_name", "") or self._last_chat
         self._emit(data)

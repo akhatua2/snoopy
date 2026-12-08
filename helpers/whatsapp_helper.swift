@@ -251,12 +251,35 @@ func scrapeAll(outFile: String?) {
     writeOutput(toJSON(result), toFile: outFile)
 }
 
+// Just the open chat's name: a cheap read, so the collector can poll it
+// every couple of seconds and only do the full scrape when it changes.
+func scrapeHeaderOnly(outFile: String?) {
+    guard let pid = findWhatsAppPid() else {
+        writeOutput(toJSON(["error": "whatsapp_not_running"]), toFile: outFile)
+        return
+    }
+    let ax = AXUIElementCreateApplication(pid)
+    guard let windows = axAttr(ax, "AXWindows") as? [AXUIElement], !windows.isEmpty else {
+        writeOutput(toJSON(["error": "no_windows"]), toFile: outFile)
+        return
+    }
+    let header = scrapeChatHeader(windows[0])
+    writeOutput(toJSON(["chat_name": header?["name"] ?? ""]), toFile: outFile)
+}
+
 func checkWhatsApp(outFile: String?) {
     let result: [String: Any] = ["running": findWhatsAppPid() != nil]
     writeOutput(toJSON(result), toFile: outFile)
 }
 
 // ── CLI ──────────────────────────────────────────────────────────────
+
+// macOS hasn't granted Accessibility: say so (exit 77, EX_NOPERM) rather
+// than print an empty result that looks like nothing on screen.
+if !AXIsProcessTrusted() {
+    FileHandle.standardError.write("no accessibility permission\n".data(using: .utf8)!)
+    exit(77)
+}
 
 let args = CommandLine.arguments
 let command = args.count > 1 ? args[1] : "messages"
@@ -265,9 +288,11 @@ let outFile: String? = args.count > 2 ? args[2] : nil
 switch command {
 case "messages":
     scrapeAll(outFile: outFile)
+case "header":
+    scrapeHeaderOnly(outFile: outFile)
 case "check":
     checkWhatsApp(outFile: outFile)
 default:
-    fputs("usage: whatsapp_helper [messages|check] [output_file]\n", stderr)
+    fputs("usage: whatsapp_helper [messages|header|check] [output_file]\n", stderr)
     exit(1)
 }
