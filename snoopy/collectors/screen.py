@@ -269,11 +269,12 @@ class ScreenCollector(BaseCollector):
             # Copy-protected video captures as a black box: put the show's
             # artwork there. Never lose the frame over it.
             try:
+                t0 = time.perf_counter()
                 img, n = streaming.cover(img, shot.display_rect,
                                          sck.size(img)[0] / shot.display_rect[2],
                                          shot.players, self._artwork)
-                if n:
-                    self._trace(f"filled {n} video box(es) with artwork")
+                self._trace(f"artwork: {n} video area(s) filled in "
+                            f"{(time.perf_counter() - t0) * 1000:.0f} ms")
             except Exception:
                 log.exception("[screen] artwork fill failed")
         if shot.hidden:

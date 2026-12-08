@@ -51,7 +51,7 @@ _MAX_IMAGE = 4 * 1024**2
 _DARKEST = 40
 _TOLERANCE = 8
 # The grid the window is shrunk to before looking for the box.
-_GRID_W = 240
+_GRID_W = 120
 # The box must cover at least this share of the window to count.
 _MIN_SHARE = 0.15
 
