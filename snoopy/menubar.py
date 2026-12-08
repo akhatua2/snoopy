@@ -1588,6 +1588,11 @@ class StatusBarController(NSObject):
         subprocess.run(["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{_PLIST_LABEL}"],
                        capture_output=True)
 
+    def applicationShouldHandleReopen_hasVisibleWindows_(self, _app, _visible):
+        """Snoopy's Dock icon was clicked while it runs: show the journal."""
+        self.onOpenJournal_(None)
+        return False
+
     @objc.typedSelector(b"v@:@")
     def openJournalRequested_(self, _note):
         """Snoopy.app was opened: show the journal if it asked within the last minute."""
@@ -1671,6 +1676,7 @@ def main():
     app.setActivationPolicy_(AppKit.NSApplicationActivationPolicyAccessory)
     ctrl = StatusBarController.alloc().init()
     _keep_alive.append(ctrl)
+    app.setDelegate_(ctrl)   # clicks on the Dock icon arrive as "reopen"
     signal.signal(signal.SIGINT, lambda *_: AppHelper.stopEventLoop())
     AppHelper.runEventLoop()
 

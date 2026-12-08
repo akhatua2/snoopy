@@ -40,6 +40,22 @@ if args.isEmpty {
 let child = Process()
 child.executableURL = URL(fileURLWithPath: root + "/.venv/bin/python3")
 child.arguments = args
+// The menu bar runs on the interpreter copied into the bundle, so its
+// window counts as Snoopy.app: one Dock icon, the one the user pinned.
+if args.count >= 2, args[0] == "-m", args[1] == "snoopy.menubar",
+   let home = info["SnoopyPythonHome"] as? String, let site = info["SnoopySite"] as? String,
+   let exe = Bundle.main.executableURL?.deletingLastPathComponent()
+       .appendingPathComponent("SnoopyPython"),
+   FileManager.default.isExecutableFile(atPath: exe.path) {
+    var env = ProcessInfo.processInfo.environment
+    env["PYTHONHOME"] = home
+    child.environment = env
+    child.executableURL = exe
+    child.arguments = ["-c", "import runpy, site, sys; site.addsitedir(\(site.debugDescription));"
+        + " sys.argv = ['snoopy.menubar'] + sys.argv[1:];"
+        + " runpy.run_module('snoopy.menubar', run_name='__main__', alter_sys=True)"]
+        + Array(args.dropFirst(2))
+}
 child.currentDirectoryURL = URL(fileURLWithPath: root)
 
 // Pass launchd's stop signals on to Python so it shuts down cleanly.

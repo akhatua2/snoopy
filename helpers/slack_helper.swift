@@ -48,6 +48,9 @@ func hasTimeMarker(_ s: String) -> Bool {
     s.contains("AM.") || s.contains("PM.") ||
     s.contains("AM,") || s.contains("PM,") ||
     s.contains("Yesterday") || s.contains("Today") ||
+    // A thread reply's title says how long ago it was ("13 minutes ago.");
+    // its link still carries the exact time.
+    s.hasSuffix(" ago.") || s.hasSuffix(" ago") || s.hasSuffix("just now.") ||
     s.range(of: "\\d{1,2}:\\d{2}", options: .regularExpression) != nil
 }
 
@@ -132,10 +135,11 @@ func parseMessage(_ element: AXUIElement) -> [String: Any]? {
 
             switch role {
             case "AXLink":
-                if timestamp.isEmpty,
-                   desc.contains(" at ") || desc.contains("AM") || desc.contains("PM") ||
-                   desc.contains("Yesterday") || desc.contains("Today") {
-                    timestamp = desc
+                for label in [desc, title] where timestamp.isEmpty {
+                    if label.contains(" at ") || label.contains("AM") || label.contains("PM") ||
+                       label.contains("Yesterday") || label.contains("Today") {
+                        timestamp = label
+                    }
                 }
                 // Don't recurse into links (they contain display-only AXStaticText)
             case "AXStaticText":

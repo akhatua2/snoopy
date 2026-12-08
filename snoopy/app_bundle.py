@@ -71,9 +71,17 @@ def build(dest: Path = APP_PATH) -> Path:
             ["swiftc", "-O", "-o", str(macos / "Snoopy"), str(_LAUNCHER_SRC)], check=True,
         )
         app_icon.write_icns(resources / "Snoopy.icns")
+        info = _info_plist()
+        info.update(_bundle_python(macos / "SnoopyPython"))
         with open(app / "Contents" / "Info.plist", "wb") as f:
-            plistlib.dump(_info_plist(), f)
+            plistlib.dump(info, f)
 
+        subprocess.run(
+            ["codesign", "--force", "--sign", signing_identity(),
+             "--identifier", f"{BUNDLE_ID}.python", str(macos / "SnoopyPython"),
+             *map(str, (app / "Contents" / "lib").glob("*.dylib"))],
+            check=True, capture_output=True,
+        )
         subprocess.run(
             ["codesign", "--force", "--sign", signing_identity(),
              "--identifier", BUNDLE_ID, str(app)],
@@ -89,6 +97,25 @@ def build(dest: Path = APP_PATH) -> Path:
     # Refresh Finder / System Settings' cached icon for the bundle.
     subprocess.run(["touch", str(dest)])
     return dest
+
+
+def _bundle_python(dest: Path) -> dict:
+    """Copy the project's Python into the bundle, for the menu bar.
+
+    A process whose executable sits in Snoopy.app/Contents/MacOS is Snoopy to
+    macOS, so the journal window shares the Dock icon the user pinned instead
+    of showing a second one for python. The copy loads the real interpreter's
+    library and standard library; the launcher adds the venv's packages.
+    """
+    real = (_ROOT / ".venv" / "bin" / "python3").resolve()
+    shutil.copy2(real, dest)
+    # It loads libpython from @executable_path/../lib, i.e. Contents/lib.
+    lib = dest.parent.parent / "lib"
+    lib.mkdir(exist_ok=True)
+    for dylib in (real.parent.parent / "lib").glob("libpython*.dylib"):
+        shutil.copy2(dylib, lib / dylib.name)
+    site = next((_ROOT / ".venv" / "lib").glob("python3*/site-packages"))
+    return {"SnoopyPythonHome": str(real.parent.parent), "SnoopySite": str(site)}
 
 
 def program_arguments(module: str) -> list[str]:
