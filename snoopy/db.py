@@ -32,13 +32,13 @@ _VALID_TABLES = frozenset({
     "calendar_changes", "oura_daily", "mail_events", "mail_changes", "note_events",
     "reminder_events", "zoom_events", "slack_events",
     "whatsapp_events", "page_content_events", "dock_events", "playing_events",
-    "chat_messages",
+    "chat_messages", "git_events",
     "screen_frames", "screen_notes", "model_calls",
     "collector_state", "daemon_health",
 })
 
 # Tables with a unique key: a row seen again is skipped, not an error.
-_KEYED_TABLES = {"chat_messages"}
+_KEYED_TABLES = {"chat_messages", "git_events"}
 
 _SCHEMA = """
 -- Schema version tracking
@@ -392,6 +392,21 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 );
 CREATE INDEX IF NOT EXISTS idx_chat_messages_ts ON chat_messages(timestamp);
 CREATE INDEX IF NOT EXISTS idx_chat_messages_sent ON chat_messages(sent_at);
+
+-- Commits, pushes and branch switches, read from each repo's reflogs.
+CREATE TABLE IF NOT EXISTS git_events (
+    id INTEGER PRIMARY KEY,
+    timestamp REAL NOT NULL,
+    repo TEXT NOT NULL,     -- the work tree's folder
+    branch TEXT,
+    kind TEXT NOT NULL,     -- commit | amend | merge | pull | rebase | push | checkout | ...
+    sha TEXT,
+    message TEXT,
+    remote TEXT,            -- for a push
+    files TEXT,             -- JSON list of the paths a commit changed
+    key TEXT NOT NULL UNIQUE
+);
+CREATE INDEX IF NOT EXISTS idx_git_events_ts ON git_events(timestamp);
 
 CREATE TABLE IF NOT EXISTS zoom_events (
     id INTEGER PRIMARY KEY,

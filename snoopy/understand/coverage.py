@@ -27,6 +27,7 @@ KINDS = [
     ("mail", re.compile(r"^mail (?:sent|arrived)")),
     ("prompt", re.compile(r" typed to Claude Code ")),
     ("search", re.compile(r"^searched: ")),
+    ("git", re.compile(r"^git (?!switched)")),
     ("calendar", re.compile(r"^calendar event ")),
     ("call", re.compile(r"^on a Google Meet call")),
     ("notification", re.compile(r"^notification from ")),

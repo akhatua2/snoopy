@@ -277,6 +277,38 @@ def mail_on_screen(conn: sqlite3.Connection, subject: str | None,
     return total, looks
 
 
+_GIT_DID = {"commit": "committed", "amend": "amended a commit", "merge": "merged",
+            "pull": "pulled", "rebase": "finished a rebase", "cherry-pick": "cherry-picked",
+            "revert": "reverted"}
+
+
+def _git(conn, a: float, b: float) -> list[tuple[float, str]]:
+    """Commits, pushes and branch switches in [a, b)."""
+    out = []
+    for ts, repo, branch, kind, msg, remote, files in _rows(
+            conn, "SELECT timestamp, repo, branch, kind, message, remote, files FROM git_events"
+                  " WHERE timestamp >= ? AND timestamp < ? ORDER BY timestamp", (a, b)):
+        name = Path(repo).name
+        if kind == "push":
+            prev = _rows(conn, "SELECT MAX(timestamp) FROM git_events WHERE repo = ?"
+                               " AND branch = ? AND kind = 'push' AND timestamp < ?",
+                         (repo, branch, ts))[0][0] or 0
+            n = _rows(conn, "SELECT COUNT(*) FROM git_events WHERE repo = ? AND branch = ?"
+                            " AND kind IN ('commit', 'merge') AND timestamp > ?"
+                            " AND timestamp <= ?", (repo, branch, prev, ts))[0][0]
+            what = f", {n} commit{'s' * (n != 1)} since the last push" if n else ""
+            out.append((ts, f"git push of {branch} in {name} to {remote}{what}"))
+        elif kind == "checkout":
+            out.append((ts, f"git switched {name} to branch {branch} ({msg})"))
+        else:
+            changed = json.loads(files) if files else []
+            tail = (f" — changed {len(changed)} file{'s' * (len(changed) != 1)}: "
+                    f"{_clip(', '.join(changed), 200)}") if changed else ""
+            out.append((ts, f"git {_GIT_DID.get(kind, kind)} on {branch} in {name}: "
+                            f"{_clip(msg, 200)}{tail}"))
+    return out
+
+
 def _in_front(conn, app: str, a: float, b: float) -> bool:
     """Whether a window of ``app`` was in front at some point in [a, b]."""
     return bool(_rows(conn, "SELECT 1 FROM window_events WHERE timestamp <= ?"
@@ -637,6 +669,7 @@ def timeline(conn: sqlite3.Connection, a: float, b: float,
     for ts, term in _rows(conn, "SELECT timestamp, term FROM search_events"
                                 " WHERE timestamp >= ? AND timestamp < ?", (a, b)):
         ev.append((ts, f"searched: {term}"))
+    ev += _git(conn, a, b)
     ev += _tabs(conn, a, b)
     ev += _others(conn, a, b)
     ev += _mail_badge(conn, a, b)

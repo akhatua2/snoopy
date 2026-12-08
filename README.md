@@ -23,6 +23,7 @@ durations, and context. The data never leaves your machine.
 | **Communication** | | | |
 | iMessages | `~/Library/Messages/chat.db` | `message_events` | 15s |
 | WhatsApp chats | Accessibility (Catalyst AX tree) | `whatsapp_events` | 2s |
+| WhatsApp messages | WhatsApp's `ChatStorage.sqlite` (phone included) | `chat_messages` | 20s |
 | Slack messages | Accessibility (Electron AX tree) | `slack_events` | 2s |
 | Email metadata | Mail.app Envelope Index | `mail_events` | 60s |
 | Notifications | macOS notification center | `notification_events` | 30s |
@@ -31,6 +32,7 @@ durations, and context. The data never leaves your machine.
 | Shell commands | `~/.zsh_history` (extended) | `shell_events` | 10s |
 | Claude sessions | `~/.claude/projects/*.jsonl` | `claude_events` | 15s |
 | File changes | `FSEvents` (push-based) | `file_events` | live |
+| Git commits / pushes | each repo's reflogs | `git_events` | 30s |
 | Clipboard | `NSPasteboard` | `clipboard_events` | 2s |
 | **Environment** | | | |
 | WiFi / Battery / Audio / Network / Media / Location | various macOS APIs | respective tables | 3s–5m |
