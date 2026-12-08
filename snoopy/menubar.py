@@ -59,6 +59,18 @@ _ROW_GAP = 12
 _TIMELINE_MAX = 290   # taller than this, it scrolls (about three rows and a bit)
 _FADE = 28            # older rows fade out under the top edge
 _FULL_DASH_MIN = 45   # an hour's dash is fully lit at this many minutes
+_FONT_DESIGN = "rounded"  # "" (SF Pro), "rounded" or "serif" for the headlines and "Today"
+
+
+def _font(size, weight=0.0):
+    font = AppKit.NSFont.systemFontOfSize_weight_(size, weight)
+    design = {"rounded": AppKit.NSFontDescriptorSystemDesignRounded,
+              "serif": AppKit.NSFontDescriptorSystemDesignSerif}.get(_FONT_DESIGN)
+    if design:
+        desc = font.fontDescriptor().fontDescriptorWithDesign_(design)
+        if desc is not None:
+            font = AppKit.NSFont.fontWithDescriptor_size_(desc, size) or font
+    return font
 
 # Tables with a `timestamp` column that are bookkeeping, not captured activity.
 _NOT_EVENTS = {"collector_state", "daemon_health", "oura_daily", "calendar_events"}
@@ -546,7 +558,7 @@ def build_timeline(rows: list[TimelineRow], width: float, hour_now: int):
         view.addSubview_(t)
 
         head = AppKit.NSTextField.wrappingLabelWithString_(r.headline)
-        head.setFont_(AppKit.NSFont.systemFontOfSize_(12))
+        head.setFont_(_font(12))
         head.setTextColor_(AppKit.NSColor.labelColor().colorWithAlphaComponent_(0.78))
         head.setMaximumNumberOfLines_(3)
         head.cell().setTruncatesLastVisibleLine_(True)
@@ -773,6 +785,7 @@ class StatusBarController(NSObject):
 
         # "Today", with the date beside it, then the timeline.
         self._today = _label("Today", 16, AppKit.NSFontWeightSemibold)
+        self._today.setFont_(_font(16, AppKit.NSFontWeightSemibold))
         v.addSubview_(self._today)
         self._date = _label("", 11)
         self._date.setTextColor_(AppKit.NSColor.tertiaryLabelColor())
