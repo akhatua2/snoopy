@@ -39,7 +39,6 @@ WINDOW_SLEEP_GAP_S = 30   # a longer gap between polls means the Mac slept
 WINDOW_EXCLUDED_APPS = frozenset({"loginwindow", "ScreenSaverEngine"})
 BROWSER_INTERVAL = 30
 SHELL_INTERVAL = 10
-WIFI_INTERVAL = 30
 CLIPBOARD_INTERVAL = 2
 CLAUDE_INTERVAL = 15
 NETWORK_INTERVAL = 60

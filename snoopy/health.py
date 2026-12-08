@@ -292,7 +292,6 @@ _DUP_KEYS = {
 # Columns that should normally be filled in (optional row filter).
 _FILLED_COLUMNS = (
     ("audio_events", "process_name", "is_active = 1"),
-    ("wifi_events", "ssid", None),
     ("app_events", "bundle_id", None),
     ("window_events", "window_title", None),
     ("network_events", "remote_address", None),
