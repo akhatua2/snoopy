@@ -31,6 +31,7 @@ from snoopy.collectors.network import NetworkCollector
 from snoopy.collectors.notes import NotesCollector
 from snoopy.collectors.notifications import NotificationCollector
 from snoopy.collectors.pagecontent import PageContentCollector
+from snoopy.collectors.playing import PlayingCollector
 from snoopy.collectors.reminders import RemindersCollector
 from snoopy.collectors.screen import ScreenCollector
 from snoopy.collectors.shell import ShellCollector
@@ -77,6 +78,7 @@ ALL_COLLECTORS = [
     SlackCollector,
     WhatsAppCollector,
     PageContentCollector,
+    PlayingCollector,
     DockCollector,
     ScreenCollector,
     UnderstandCollector,

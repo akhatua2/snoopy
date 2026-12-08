@@ -152,15 +152,15 @@ def _thumbnail(path: str | None):
 
 
 def gather_rows(conn: sqlite3.Connection, now: float, day_offset: int = 0) -> list[TimelineRow]:
-    """A day's timeline rows, oldest first; today's has the one you're in
-    now last."""
+    """A day's timeline rows, by when you were last on each (the hour bar
+    shows when it began); today's has the one you're in now last."""
     from snoopy.understand import day
 
     d = (datetime.fromtimestamp(now) - timedelta(days=day_offset)).date()
     rows = day.rows_for(conn, d, now)
     cur = day.now_row(rows) if day_offset == 0 else None
-    rows.sort(key=lambda r: (r is cur, r.start))
-    return [TimelineRow("now" if r is cur else datetime.fromtimestamp(r.start).strftime("%-I:%M"),
+    rows.sort(key=lambda r: (r is cur, r.last_on))
+    return [TimelineRow("now" if r is cur else datetime.fromtimestamp(r.last_on).strftime("%-I:%M"),
                         r.headline, r.apps, r.minutes, r.frame, _thumbnail(r.frame),
                         _thumbnail(r.frame_back), r is cur)
             for r in rows]

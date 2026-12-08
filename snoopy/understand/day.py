@@ -104,6 +104,10 @@ around it). Name what it was mostly about.
 - Talk about the thing being built at the time (feedback, design, what \
 to build next) is part of that work's row. Talk that just happened \
 alongside work is its own row.
+- A show or video that played mostly with another window in front (its \
+evidence says so) was on in the background: it joins the row of what was \
+in front at the time, said as "... while watching <the show>". Watching \
+with nothing else going on is its own row.
 - An errand done for someone (pages opened between their ask and \
 {owner}'s reply, the emails that followed) is one row saying what was \
 done and for whom.
@@ -211,6 +215,7 @@ class Episode:
     windows: set[str] = field(default_factory=set)    # app names as the window log has them
     domain: str = ""                                    # site, for browser pages
     pages: list[str] = field(default_factory=list)      # page titles, for a site's visits
+    behind_s: float = 0.0    # watching: seconds it played with another window in front
 
 
 @dataclass
@@ -268,6 +273,12 @@ class _Logs:
                            WHERE timestamp >= ? AND timestamp < ? ORDER BY timestamp""")
         self.mail = q("""SELECT timestamp, sender, subject, is_from_me FROM mail_events
                          WHERE timestamp >= ? AND timestamp < ? ORDER BY timestamp""")
+        try:  # a database from before the playing collector has no table
+            self.playing = q("""SELECT timestamp, app_name, window_title, url, duration_s
+                                FROM playing_events WHERE timestamp >= ? AND timestamp < ?
+                                ORDER BY timestamp""")
+        except sqlite3.OperationalError:
+            self.playing = []
         self.title_domain = {}
         for _ts, url, title, _d, _b in self.visits:
             if title and url:
@@ -431,9 +442,8 @@ def _subject(logs: _Logs, app: str, title: str, ts: float) -> tuple[str, str, st
             return "web:www.instagram.com", "feed", "Instagram", "Instagram"
         if t.endswith(" - YouTube"):
             return f"web:{t[:80]}", "watching", t[:-10][:80], app
-        show = _show(logs, t)
-        if show:
-            return f"web:{t[:80]}", "watching", show, app
+        if _show(logs, t):
+            return f"web:{t[:80]}", "watching", _watch_name(logs, t, "", ts), app
         if t.endswith(" / X") or t == "X":
             return "web:x.com", "feed", "x.com", app
         domain = logs.title_domain.get(t, "")
@@ -487,6 +497,81 @@ def _show(logs: _Logs, title: str) -> str:
     if show != t or logs.title_domain.get(title, "") in _VIDEO_SITES:
         return show[:80]
     return ""
+
+
+_SEASON_EP_RE = re.compile(r"^S\d+\s?E\d+$", re.I)
+_TITLE_SPLIT_RE = re.compile(r"\s+(?:\||-|–|—|•|·)\s+")
+
+
+def _watch_name(logs: _Logs, title: str, url: str, ts: float) -> str:
+    """What was playing, on any site: the tab title when it says (a YouTube
+    video, "Show | Netflix"), else the page's own text when the title is
+    only the site ("Hulu | Watch"): the first real line, with "S3 E2"."""
+    t = _clean_title(title)
+    if t.endswith(" - YouTube"):
+        return t[:-10][:80]
+    t = re.sub(r"[\u2068\u2069]", "", t).replace("\xa0", " ").strip()
+    show = _VIDEO_TITLE_RE.sub("", t)
+    if show != t:
+        return show[:80]  # "The Iron Throne • HBO Max"
+    if any(len(part.split()) >= 2 for part in _TITLE_SPLIT_RE.split(t)):
+        return t[:80]
+    words = {w.lower() for w in re.findall(r"\w+", t)}
+    def same(r) -> bool:  # the page by its address, or by its title from the window log
+        if url:
+            return bool(r[1]) and r[1].split("?")[0] == url.split("?")[0]
+        return _clean_title(r[3] or "") == t
+    page = min((r for r in logs.pages if same(r)), key=lambda r: abs(r[0] - ts), default=None)
+    if page is not None:
+        items = [x.get("text", "").strip() for x in _json_list(page[4])
+                 if x.get("type") == "text"]
+        for i, text in enumerate(items):
+            own = {w.lower() for w in re.findall(r"\w+", text)}
+            if len(text) < 4 or text.isupper() or own <= words:
+                continue  # a button, a heading, or just the site's name again
+            season = next((x for x in items[i + 1:i + 4] if _SEASON_EP_RE.match(x)), "")
+            return f"{text} {season}".strip()[:80]
+    return t[:80] or _domain(url) or "something"
+
+
+def _add_playing(eps: list[Episode], logs: _Logs) -> None:
+    """Pages that played sound become watching episodes, whether in front or
+    behind other windows. While the page was also in front, the window log
+    made its own episode for it; that time is the same, so it gives way."""
+    spans = []
+    for ts, app, title, url, dur in logs.playing:
+        page = _clean_title(title or "")
+        spans.append((ts, ts + (dur or 0.0), app or "Google Chrome", page[:80],
+                       _watch_name(logs, page, url or "", ts)))
+
+    def same_page(e: Episode, page: str, name: str) -> bool:
+        return e.kind in ("watching", "reading") and (e.name in (page, name)
+                                                     or page in e.pages)
+
+    for e in list(eps):
+        if any(same_page(e, page, name) and e.start < end and start < e.end
+               for start, end, _a, page, name in spans):
+            eps.remove(e)
+    playing: list[Episode] = []
+    by_key: dict[str, Episode] = {}
+    for start, end, app, page, name in spans:
+        # The window log's key for the same page, so time in front and time
+        # behind are one thread, and rows already showing it keep it.
+        key = f"web:{page}"
+        ep = by_key.get(key)
+        if ep is None or start - ep.end > EPISODE_GAP_S:
+            ep = by_key[key] = Episode(key, "watching", name, start, start)
+            playing.append(ep)
+        dur = end - start
+        ep.end = max(ep.end, end)
+        ep.active_s += dur
+        ep.apps[app] += dur
+        ep.windows.add(app)
+        ep.hours[dt.datetime.fromtimestamp(start).hour] += dur
+        # Behind: the window log has something else in front then.
+        front = sum(max(0.0, min(e.end, end) - max(e.start, start)) for e in eps)
+        ep.behind_s += min(dur, front)
+    eps.extend(playing)
 
 
 def build_episodes(conn: sqlite3.Connection, start: float, end: float,
@@ -550,6 +635,10 @@ def build_episodes(conn: sqlite3.Connection, start: float, end: float,
     asks = [(ts, f"chat:{logs.person(chat if chat and chat != contact else contact)}")
             for ts, contact, chat, mine, _p in logs.messages if not mine]
     _absorb_detours(eps, asks)
+    # After side trips: a movie behind your work overlaps everything, and must
+    # neither swallow the work's short detours nor be swallowed into them.
+    _add_playing(eps, logs)
+    eps.sort(key=lambda e: e.start)
     return eps
 
 
@@ -683,6 +772,10 @@ def build_threads(conn: sqlite3.Connection, start: float, end: float) -> list[Th
             # passing: say so, rather than let it read as a meeting.
             t.kind = "other"
         t.evidence = _evidence(conn, logs, t)
+        behind = sum(e.behind_s for e in t.episodes)
+        if t.kind == "watching" and behind >= 60:
+            t.evidence.append(f"played for {round(behind / 60)} of {round(t.active_s / 60)} min "
+                              "with another window in front (on in the background)")
         if t.key.startswith("meet:") and t.kind == "other":
             span = sum(e.end - e.start for e in t.episodes)
             t.evidence.append(f"call page in front {round(span / 60)} min in all, "
@@ -961,6 +1054,12 @@ class Row:
     frame_back: str | None = None   # newest screenshot of another of its threads
     frame_ids: tuple[int, ...] = ()
 
+    @property
+    def last_on(self) -> float:
+        """When you were last on it: where the timeline puts it, so a thread
+        you kept going all day sits near now, not at the hour it began."""
+        return max(self.on_screen, self.last) or self.start
+
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
     cols = {r[1] for r in conn.execute("PRAGMA table_info(day_rows)")}
@@ -1003,8 +1102,10 @@ def _icons(threads: list[Thread]) -> list[str]:
 
 
 def _mark(t: Thread) -> str:
-    """Changes when the thread has new activity."""
-    return f"{round(t.end)}:{t.sent}:{round(t.active_s // 60)}"
+    """Changes when the thread has new activity, or (for a show) when what
+    it was became known: the row is then reworded with the real name."""
+    mark = f"{round(t.end)}:{t.sent}:{round(t.active_s // 60)}"
+    return f"{mark}:{t.name}" if t.kind == "watching" else mark
 
 
 def label_rows(conn: sqlite3.Connection, provider, day_start: float, now: float) -> int:
@@ -1136,7 +1237,8 @@ def rows_for(conn: sqlite3.Connection, day: dt.date, now: float | None = None) -
             row.last = max(m.end for m in members)
             row.on_screen = max((e.end for m in members for e in m.episodes if e.active_s),
                                 default=0.0)
-            row.recent_s = sum(min(e.active_s, max(0.0, e.end - max(e.start, now - NOW_WINDOW_S)))
+            row.recent_s = sum(min(e.active_s - e.behind_s,
+                                   max(0.0, e.end - max(e.start, now - NOW_WINDOW_S)))
                                for m in members for e in m.episodes)
             for m in members:
                 row.minutes = [a + b for a, b in zip(row.minutes, m.minutes)]
