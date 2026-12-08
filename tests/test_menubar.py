@@ -255,3 +255,40 @@ def test_a_flapping_collector_is_flagged():
          "recent_errors": 5, "interval": 60}), now))
     (st,) = run_statuses(conn, now)
     assert st.status == "erroring"
+
+
+def test_gather_stats_lists_earlier_days_nearest_first(stats_db, monkeypatch):
+    from snoopy import menubar
+    from snoopy.understand import day
+
+    monkeypatch.setattr("snoopy.health.missing_helpers", lambda: [])
+    monkeypatch.setattr(day, "days_with_rows",
+                        lambda _c: ["2026-11-29", "2026-12-04", "2026-12-06", "2026-12-07"])
+    path, _conn = stats_db
+    stats = menubar.gather_stats(path, now=datetime(2026, 12, 7, 15, 0).timestamp())
+    assert stats.earlier == [1, 3, 8]  # today isn't "earlier"
+
+
+def test_header_names_the_day_at_the_top():
+    from snoopy.menubar import day_at_top
+
+    starts = [(3, 0.0), (1, 200.0), (0, 500.0)]  # oldest first, y where each begins
+    assert day_at_top(starts, 0) == 3
+    assert day_at_top(starts, 450) == 1      # yesterday's rows at the top, Today below
+    assert day_at_top(starts, 499) == 1
+    assert day_at_top(starts, 500) == 0      # Today's label has risen into the header
+    assert day_at_top(starts, 900) == 0
+    assert day_at_top([], 100) == 0
+
+
+def test_build_days_stacks_oldest_first():
+    from snoopy import menubar
+
+    rows = [menubar.TimelineRow("9:00", "Wrote notes", [], [0.0] * 24, None)]
+    view, h, starts = menubar.build_days([(2, rows), (1, rows), (0, [])], 300, 10)
+    assert [off for off, _ in starts] == [2, 1, 0]
+    ys = [y for _, y in starts]
+    assert ys == sorted(ys) and ys[0] == 0
+    assert view.frame().size.height == h > ys[-1]
+    _v, _h, only = menubar.build_days([(0, rows)], 300, 10)
+    assert only == [(0, 0.0)]

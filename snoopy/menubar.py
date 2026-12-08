@@ -14,15 +14,17 @@ fading out under the top edge. The panel borrows the app icon's aurora
 palette, muted.
 """
 
+import functools
 import os
 import signal
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 import warnings
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import AppKit
@@ -65,6 +67,7 @@ _FULL_DASH_MIN = 45   # an hour's dash is fully lit at this many minutes
 _FONT_DESIGN = "rounded"  # "" (SF Pro), "rounded" or "serif" for the headlines and "Today"
 
 
+@functools.lru_cache(maxsize=64)
 def _font(size, weight=0.0):
     font = AppKit.NSFont.systemFontOfSize_weight_(size, weight)
     design = {"rounded": AppKit.NSFontDescriptorSystemDesignRounded,
@@ -92,8 +95,7 @@ class Stats:
     issue: tuple[str, str, str] | None = None  # (title, detail, fix URL or "")
     rows: list["TimelineRow"] = field(default_factory=list)
     rows_ok: bool = False  # False when the rows couldn't be read (keep the old ones)
-    day_offset: int = 0    # which day the rows are for: 0 today, 1 yesterday, ...
-    has_prev: bool = False  # an earlier day has rows
+    earlier: list[int] = field(default_factory=list)  # days back that have rows, nearest first
 
 
 @dataclass
@@ -227,8 +229,7 @@ def day_title(day_offset: int, now: float | None = None) -> tuple[str, str]:
     return f"{d:%-d %B}", f"{d:%A}"
 
 
-def gather_stats(db_path: Path, now: float | None = None, counts: bool = True,
-                 day_offset: int = 0) -> Stats:
+def gather_stats(db_path: Path, now: float | None = None, counts: bool = True) -> Stats:
     """Read the panel's numbers from the DB (read-only; safe while the daemon writes)."""
     from snoopy.collectors._sqlite_ro import connect_readonly
     from snoopy.health import missing_helpers, run_statuses
@@ -271,10 +272,11 @@ def gather_stats(db_path: Path, now: float | None = None, counts: bool = True,
         try:
             from snoopy.understand import day
 
-            stats.day_offset = day_offset
-            stats.rows, stats.rows_ok = gather_rows(conn, now, day_offset), True
-            shown = (datetime.fromtimestamp(now) - timedelta(days=day_offset)).date().isoformat()
-            stats.has_prev = any(d < shown for d in day.days_with_rows(conn))
+            stats.rows, stats.rows_ok = gather_rows(conn, now), True
+            today = datetime.fromtimestamp(now).date()
+            stats.earlier = sorted(
+                (today - date.fromisoformat(d)).days for d in day.days_with_rows(conn)
+                if d < today.isoformat())
         except Exception:  # noqa: BLE001 - a bad row must not break the panel
             import logging
 
@@ -284,6 +286,26 @@ def gather_stats(db_path: Path, now: float | None = None, counts: bool = True,
     finally:
         conn.close()
     return stats
+
+
+def gather_day(db_path: Path, day_offset: int,
+               now: float | None = None) -> list[TimelineRow] | None:
+    """An earlier day's rows, for scrolling back to it; None if unreadable."""
+    from snoopy.collectors._sqlite_ro import connect_readonly
+
+    try:
+        conn = connect_readonly(db_path, timeout=2.0)
+    except sqlite3.Error:
+        return None
+    try:
+        return gather_rows(conn, time.time() if now is None else now, day_offset)
+    except Exception:  # noqa: BLE001 - a bad row must not break the panel
+        import logging
+
+        logging.getLogger(__name__).exception("timeline rows failed")
+        return None
+    finally:
+        conn.close()
 
 
 def format_bytes(n: float) -> str:
@@ -353,6 +375,7 @@ _AURORA_LILAC = (0xC4, 0xA8, 0xFF)
 _AURORA_PINK = (0xFF, 0xB3, 0xDA)
 
 
+@functools.lru_cache(maxsize=256)
 def _cg(rgb, alpha):
     r, g, b = (c / 255 for c in rgb)
     return AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(r, g, b, alpha).CGColor()
@@ -501,19 +524,16 @@ _DASH_RGB = (0xD6, 0xD7, 0xDC)
 
 
 def _dash(frame, minutes, live):
-    """One hour of today: dim when nothing happened, brighter the longer you
-    spent on the row's things; the current hour of the "now" row glows."""
-    if live:
-        from Quartz import CABasicAnimation, CAGradientLayer
+    """One hour of today, as a layer: dim when nothing happened, brighter
+    the longer you spent on the row's things; the current hour of the "now"
+    row glows. Layers, not views: a day has hundreds of these."""
+    from Quartz import CABasicAnimation, CAGradientLayer, CALayer
 
-        view = _layer_view(frame, radius=1.5)
+    if live:
         g = CAGradientLayer.layer()
-        g.setFrame_(((0, 0), frame[1]))
-        g.setCornerRadius_(1.5)
         g.setStartPoint_((0.0, 0.5))
         g.setEndPoint_((1.0, 0.5))
         g.setColors_([_cg(_AURORA_MINT, 0.95), _cg(_AURORA_SKY, 0.95)])
-        view.layer().addSublayer_(g)
         if not _reduce_motion():
             pulse = CABasicAnimation.animationWithKeyPath_("opacity")
             pulse.setFromValue_(1.0)
@@ -522,9 +542,14 @@ def _dash(frame, minutes, live):
             pulse.setAutoreverses_(True)
             pulse.setRepeatCount_(1e9)
             g.addAnimation_forKey_(pulse, "pulse")
-        return view
-    alpha = 0.08 if minutes <= 0 else 0.18 + 0.57 * min(1.0, minutes / _FULL_DASH_MIN)
-    return _layer_view(frame, _DASH_RGB, alpha, 1.5)
+        layer = g
+    else:
+        layer = CALayer.layer()
+        alpha = 0.08 if minutes <= 0 else 0.18 + 0.57 * min(1.0, minutes / _FULL_DASH_MIN)
+        layer.setBackgroundColor_(_cg(_DASH_RGB, alpha))
+    layer.setFrame_(frame)
+    layer.setCornerRadius_(1.5)
+    return layer
 
 
 def shows_hours(r: TimelineRow) -> bool:
@@ -629,6 +654,11 @@ def build_checklist(perms, width: float, target):
     return v, y
 
 
+@functools.lru_cache(maxsize=8)
+def _line_height(font) -> float:
+    return AppKit.NSLayoutManager.alloc().init().defaultLineHeightForFont_(font)
+
+
 def build_timeline(rows: list[TimelineRow], width: float, hour_now: int):
     """A flipped view with one block per row; returns (view, height).
     `hour_now` is the last hour to draw a dash for (23 for a past day)."""
@@ -658,7 +688,7 @@ def build_timeline(rows: list[TimelineRow], width: float, hour_now: int):
         head.setPreferredMaxLayoutWidth_(text_w)
         # Measure the wrapped height, but never more than _MAX_LINES lines:
         # past that the label truncates, so its frame must stop there too.
-        line_h = AppKit.NSLayoutManager.alloc().init().defaultLineHeightForFont_(head.font())
+        line_h = _line_height(head.font())
         full_h = head.cell().cellSizeForBounds_(((0, 0), (text_w, 1000)))[1]
         text_h = min(full_h, _MAX_LINES * line_h + 1)
         head.setFrame_(((_TEXT_X, y), (text_w, text_h)))
@@ -694,14 +724,93 @@ def build_timeline(rows: list[TimelineRow], width: float, hour_now: int):
         dy = y + top_h + 7
         n = max(1, hours)
         dw = (width - _TEXT_X - 2 * (n - 1)) / n
+        bar = _layer_view(((_TEXT_X, dy), (width - _TEXT_X, 3)))
         for h in range(n):
             live = r.now and h == hour_now
             m = r.minutes[h] if h < len(r.minutes) else 0.0
-            view.addSubview_(_dash(((_TEXT_X + h * (dw + 2), dy), (dw, 3)), m, live))
+            bar.layer().addSublayer_(_dash(((h * (dw + 2), 0), (dw, 3)), m, live))
+        view.addSubview_(bar)
         y, gap = dy + 3 + _ROW_GAP, _ROW_GAP
     height = max(y - gap + 4, 10)
     view.setFrameSize_((width, height))
     return view, height
+
+
+_DAY_LABEL_H = 30  # a day's name in the scrolling timeline, above its rows
+_HDR_H = 30        # the strip the big day title sits in
+
+
+def _day_label(day_offset: int, width: float):
+    title, when = day_title(day_offset)
+    v = _Flipped.alloc().initWithFrame_(((0, 0), (width, _DAY_LABEL_H)))
+    t = _label(title, 13, AppKit.NSFontWeightSemibold)
+    t.setFont_(_font(13, AppKit.NSFontWeightSemibold))
+    t.sizeToFit()
+    t.setFrameOrigin_((2, 8))
+    v.addSubview_(t)
+    d = _label(when, 11)
+    d.setTextColor_(AppKit.NSColor.tertiaryLabelColor())
+    d.setFrame_(((t.frame().size.width + 9, 10), (width - t.frame().size.width - 9, 15)))
+    v.addSubview_(d)
+    return v
+
+
+def build_day(offset: int, rows: list[TimelineRow], width: float, hour_now: int,
+              labelled: bool, pending: bool = False):
+    """One day of the scrolling timeline, optionally under its name;
+    `pending` is the day still loading above the rest.
+    Returns (view, height); view.label is the name, or None."""
+    view = _Flipped.alloc().initWithFrame_(((0, 0), (width, 10)))
+    view.label, y = None, 0.0
+    if labelled:
+        view.label = _day_label(offset, width)
+        view.addSubview_(view.label)
+        y = _DAY_LABEL_H + 2
+    if rows:
+        part, h = build_timeline(rows, width, hour_now if offset == 0 else 23)
+        part.setFrameOrigin_((0, y))
+    else:
+        part, h = _label("Loading…" if pending else "Nothing yet.", 12, secondary=True), 20.0
+        if pending:
+            part.setTextColor_(AppKit.NSColor.tertiaryLabelColor())
+        part.setFrame_(((_TEXT_X if pending else 2, y), (width - _TEXT_X, 16)))
+    view.addSubview_(part)
+    height = y + h
+    view.setFrameSize_((width, height))
+    return view, height
+
+
+def stack_days(doc, sections, width: float):
+    """Lay day views (oldest first) down `doc`; returns (height, starts):
+    starts[i] is (day_offset, y where that day begins)."""
+    y, starts = 0.0, []
+    for offset, view, h in sections:
+        if view.superview() is not doc:
+            doc.addSubview_(view)
+        view.setFrameOrigin_((0, y))
+        starts.append((offset, y))
+        y += h + 4
+    height = max(y - 4, 10)
+    doc.setFrameSize_((width, height))
+    return height, starts
+
+
+def build_days(days: list[tuple[int, list[TimelineRow]]], width: float, hour_now: int):
+    """Days stacked oldest first, so scrolling up goes back in time. Once
+    there's more than today, each day starts with its name. Returns
+    (view, height, starts)."""
+    doc = _Flipped.alloc().initWithFrame_(((0, 0), (width, 10)))
+    sections = [(off, *build_day(off, rows, width, hour_now, len(days) > 1))
+                for off, rows in days]
+    height, starts = stack_days(doc, sections, width)
+    return doc, height, starts
+
+
+def day_at_top(starts: list[tuple[int, float]], view_top: float) -> int:
+    """The day the header names: the one whose rows are at the top of the
+    view. A day takes over once its label has risen into the header."""
+    shown = [off for off, y in starts if y <= view_top]
+    return shown[-1] if shown else (starts[0][0] if starts else 0)
 
 
 def _shot(frame, image, alpha):
@@ -725,8 +834,8 @@ def _icon_shadow():
 
 
 class _FadingScroll(AppKit.NSScrollView):
-    """Scrolls the timeline; rows scrolled up past the top fade into the
-    panel instead of being cut off by a hard edge."""
+    """Scrolls the timeline, up into earlier days; rows scrolled past the
+    top fade into the panel instead of being cut off by a hard edge."""
 
     def initWithFrame_(self, frame):
         self = objc.super(_FadingScroll, self).initWithFrame_(frame)
@@ -755,6 +864,9 @@ class _FadingScroll(AppKit.NSScrollView):
     @objc.typedSelector(b"v@:@")
     def scrolled_(self, _note):
         self._update_mask()
+        handler = getattr(self, "on_scroll", None)
+        if handler:
+            handler()
 
     def _update_mask(self):
         from Quartz import CATransaction
@@ -775,33 +887,28 @@ class _FadingScroll(AppKit.NSScrollView):
         mask.setEndPoint_((0.5, 1.0))
         CATransaction.commit()
 
-    def scrollWheel_(self, event):
-        """A sideways two-finger swipe changes the day; anything else scrolls."""
-        dx, dy = event.scrollingDeltaX(), event.scrollingDeltaY()
-        phase = event.phase()
-        if phase == AppKit.NSEventPhaseBegan:
-            self._swipe, self._swiped = 0.0, False
-        sideways = getattr(self, "_swipe", None) is not None and abs(dx) > abs(dy)
-        if event.hasPreciseScrollingDeltas() and (sideways or abs(getattr(self, "_swipe", 0)) > 0):
-            self._swipe = getattr(self, "_swipe", 0.0) + dx
-            if not getattr(self, "_swiped", False) and abs(self._swipe) > 60:
-                self._swiped = True
-                handler = getattr(self, "on_swipe", None)
-                if handler:
-                    handler(1 if self._swipe > 0 else -1)  # fingers right: back a day
-            if phase in (AppKit.NSEventPhaseEnded, AppKit.NSEventPhaseCancelled):
-                self._swipe = 0.0
-            return
-        objc.super(_FadingScroll, self).scrollWheel_(event)
-
-    def scrollToBottom(self):
+    @objc.python_method
+    def scrollToBottom(self, animate=False):
         doc = self.documentView()
         if doc is None:
             return
         y = max(0.0, doc.frame().size.height - self.contentView().bounds().size.height)
-        self.contentView().scrollToPoint_((0, y))
+        if animate and not _reduce_motion():
+            AppKit.NSAnimationContext.beginGrouping()
+            AppKit.NSAnimationContext.currentContext().setDuration_(0.35)
+            self.contentView().animator().setBoundsOrigin_((0, y))
+            AppKit.NSAnimationContext.endGrouping()
+        else:
+            self.contentView().scrollToPoint_((0, y))
         self.reflectScrolledClipView_(self.contentView())
         self._update_mask()
+
+    @objc.python_method
+    def scrollBy(self, dy):
+        """Keep the same rows on screen after dy points were added above them."""
+        o = self.contentView().bounds().origin
+        self.contentView().scrollToPoint_((0, o.y + dy))
+        self.reflectScrolledClipView_(self.contentView())
 
 
 def _label(text, size, weight=0.0, secondary=False):
@@ -908,13 +1015,26 @@ class StatusBarController(NSObject):
         v.addSubview_(self._switch)
 
         # "Today", with the date beside it, then the timeline.
+        # The title sits in a strip that clips it, so it can slide up out of
+        # sight when the next day's label rises into its place.
+        self._hdr = _Flipped.alloc().initWithFrame_(((0, 0), (_W, _HDR_H)))
+        self._hdr.setWantsLayer_(True)
+        self._hdr.layer().setMasksToBounds_(True)
+        v.addSubview_(self._hdr)
         self._today = _label("Today", 16, AppKit.NSFontWeightSemibold)
         self._today.setFont_(_font(16, AppKit.NSFontWeightSemibold))
-        v.addSubview_(self._today)
+        self._hdr.addSubview_(self._today)
         self._date = _label("", 11)
         self._date.setTextColor_(AppKit.NSColor.tertiaryLabelColor())
-        v.addSubview_(self._date)
-        # Clicking the title goes back to today; ‹ › step through the days.
+        self._hdr.addSubview_(self._date)
+        self._float_title = _label("", 13, AppKit.NSFontWeightSemibold)
+        self._float_date = _label("", 11)
+        self._float_date.setTextColor_(AppKit.NSColor.tertiaryLabelColor())
+        for f in (self._float_title, self._float_date):
+            f.setHidden_(True)
+            v.addSubview_(f)
+        # Scrolling up goes back through the days; clicking the title comes
+        # back down to now.
         self._title_btn = AppKit.NSButton.alloc().initWithFrame_(((0, 0), (10, 10)))
         self._title_btn.setBordered_(False)
         self._title_btn.setTitle_("")
@@ -922,14 +1042,16 @@ class StatusBarController(NSObject):
         self._title_btn.setTarget_(self)
         self._title_btn.setAction_("onToday:")
         v.addSubview_(self._title_btn)
-        self._prev = self._chevron("‹", "onPrevDay:")
-        self._next = self._chevron("›", "onNextDay:")
-        v.addSubview_(self._prev)
-        v.addSubview_(self._next)
-        self._day_offset = 0
+        self._header_day: int | None = None  # set on the first update
+        self._days: dict[int, list[TimelineRow]] = {}  # earlier days loaded so far
+        self._day_starts: list[tuple[int, float]] = []
+        self._sections: dict | None = None  # day_offset -> (view, height, key)
+        self._days_date = None  # the date the offsets in _days count back from
+        self._doc = None
+        self._loading_day: int | None = None
         rw = _W - 2 * _PAD
         self._scroll = _FadingScroll.alloc().initWithFrame_(((_PAD, 0), (rw, 10)))
-        self._scroll.on_swipe = lambda step: self._go_to_day(self._day_offset + step)
+        self._scroll.on_scroll = self._scrolled
         v.addSubview_(self._scroll)
         self._empty = _label("Nothing here yet.", 12,
                              secondary=True)
@@ -954,40 +1076,24 @@ class StatusBarController(NSObject):
 
         self._journal_row, self._quit_row = journal, quit_row
         self._content, self._panel_bg, self._glow = v, bg, bg.subviews()[0]
-        self._rows_key = None
         self._timeline_h = 0.0
         self._just_opened = False  # scroll to "now" when the panel opens
         self._layout()
-
-    @objc.python_method
-    def _chevron(self, text, action):
-        b = AppKit.NSButton.alloc().initWithFrame_(((0, 0), (22, 22)))
-        b.setBordered_(False)
-        b.setAttributedTitle_(AppKit.NSAttributedString.alloc().initWithString_attributes_(
-            text, {AppKit.NSFontAttributeName: _font(16, AppKit.NSFontWeightMedium),
-                   AppKit.NSForegroundColorAttributeName: AppKit.NSColor.secondaryLabelColor()}))
-        b.setTarget_(self)
-        b.setAction_(action)
-        return b
 
     def _layout(self):
         """Stack the sections top-down and size the panel to fit."""
         y = 64
         self._today.sizeToFit()
         tw = self._today.frame().size.width
-        self._today.setFrameOrigin_((_PAD + 2, y + 4))
-        self._date.setFrame_(((_PAD + tw + 8, y + 9), (_W - tw - 3 * _PAD - 50, 15)))
+        self._hdr.setFrame_(((0, y), (_W, _HDR_H)))
+        self._today.setFrameOrigin_((_PAD + 2, 4))
+        self._date.setFrame_(((_PAD + tw + 8, 9), (_W - tw - 3 * _PAD, 15)))
         self._title_btn.setFrame_(((_PAD, y + 2), (tw + 6, 26)))
-        self._prev.setFrame_(((_W - _PAD - 44, y + 4), (22, 22)))
-        self._next.setFrame_(((_W - _PAD - 20, y + 4), (22, 22)))
         y += 34
         rw = _W - 2 * _PAD
-        # Past days are all the same height, so the panel doesn't jump as you
-        # step through them. Today (early on, a few rows) and the setup
-        # checklist fit their content instead of leaving a gap.
-        h = _TIMELINE_MAX
-        if getattr(self, "_setup_key", None) is not None or self._day_offset == 0:
-            h = min(self._timeline_h, _TIMELINE_MAX) if self._timeline_h else 24  # the empty line
+        # Fits its content up to a fixed height, then scrolls; with earlier
+        # days loaded above today that is nearly always the fixed height.
+        h = min(self._timeline_h, _TIMELINE_MAX) if self._timeline_h else 24  # the empty line
         self._scroll.setFrame_(((_PAD, y), (rw, h)))
         self._scroll.setHidden_(not self._timeline_h)
         self._empty.setHidden_(bool(self._timeline_h))
@@ -1002,18 +1108,138 @@ class StatusBarController(NSObject):
             view.setFrameSize_((_W, self._panel_h))
 
     def _update_timeline(self, rows, scroll_to_bottom=False):
-        hour = datetime.now().hour if self._day_offset == 0 else 23
-        key = (self._day_offset, hour, tuple(r.key() for r in rows))
-        if key != self._rows_key:
-            self._rows_key = key
-            view, h = build_timeline(rows, _W - 2 * _PAD, hour)
-            at_bottom = self._is_at_bottom()
-            self._scroll.setDocumentView_(view)
-            self._timeline_h = h if rows else 0.0
+        """Each day is built once; a new earlier day or today's latest rows
+        only rebuild that day, so loading more never stalls scrolling."""
+        hour, width = datetime.now().hour, _W - 2 * _PAD
+        days = sorted(((off, r) for off, r in self._days.items() if r), reverse=True)
+        days.append((0, rows))
+        # The next earlier day shows its name at the top while it loads, so a
+        # fast scroll lands on it rather than on a dead end.
+        coming = next((d for d in self._stats.earlier if d not in self._days), None)
+        # Every day is named in the list, except the first day there is: at
+        # the very top the header names it, and a hidden label would leave a gap.
+        first = max(self._stats.earlier, default=0)
+        def named(off):
+            return len(days) > 1 and off != first
+        doc = self._scroll.documentView()
+        if self._sections is None or doc is None or doc is not self._doc:
+            doc = self._doc = _Flipped.alloc().initWithFrame_(((0, 0), (width, 10)))
+            self._sections = {}
+        clip = self._scroll.contentView().bounds()
+        at_bottom = self._is_at_bottom()
+        anchor = day_at_top(self._day_starts, clip.origin.y) if self._day_starts else None
+        old_y = dict(self._day_starts).get(anchor, 0.0)
+        changed = False
+        if coming is not None:
+            days.insert(0, (coming, None))
+        for off, rs in days:
+            pending = rs is None
+            key = ("pending",) if pending else (
+                named(off), hour if off == 0 else 23, tuple(r.key() for r in rs))
+            old = self._sections.get(off)
+            if old is None or old[2] != key:
+                if old is not None:
+                    old[0].removeFromSuperview()
+                view, h = build_day(off, rs or [], width, hour, pending or named(off), pending)
+                self._sections[off] = (view, h, key)
+                changed = True
+        for off in [o for o in self._sections if o not in dict(days)]:
+            self._sections.pop(off)[0].removeFromSuperview()
+            changed = True
+        if changed or self._scroll.documentView() is not doc:
+            sections = [(off, self._sections[off][0], self._sections[off][1]) for off, _ in days]
+            h, self._day_starts = stack_days(doc, sections, width)
+            if self._scroll.documentView() is not doc:
+                self._scroll.setDocumentView_(doc)
+            self._timeline_h = h if rows or len(days) > 1 else 0.0
             self._layout()
-            scroll_to_bottom = scroll_to_bottom or at_bottom
+            if at_bottom or scroll_to_bottom:
+                scroll_to_bottom = True
+            elif anchor is not None:  # keep the same rows on screen
+                self._scroll.scrollBy(dict(self._day_starts).get(anchor, old_y) - old_y)
         if scroll_to_bottom:
             self._scroll.scrollToBottom()
+        self._scrolled()
+
+    @objc.python_method
+    def _scrolled(self):
+        """Name the day at the top of the view, and load the one before the
+        oldest when scrolling gets near the top."""
+        if self._setup_key is not None or not self._day_starts:
+            return
+        clip = self._scroll.contentView().bounds()
+        self._set_header_day(day_at_top(self._day_starts, max(0.0, clip.origin.y)))
+        self._hand_off(clip.origin.y)
+        if clip.origin.y < 3 * clip.size.height:  # load ahead, before you get there
+            self._load_earlier()
+
+    @objc.python_method
+    def _hand_off(self, top):
+        """As the next day's label nears the top, it lifts out of the list
+        and grows into the big title while the old title slides up and
+        away; scrolling back down plays it in reverse."""
+        labels = {off: sec[0].label for off, sec in (self._sections or {}).items()
+                  if sec[0].label is not None}
+        rise = self._scroll.frame().origin.y - self._hdr.frame().origin.y  # list top to title
+        top = max(0.0, top)  # pulling past the top bounces; nothing new is coming
+        coming = next(((off, y - top) for off, y in self._day_starts
+                       if 0 < y - top < rise and off in labels and off != self._header_day),
+                      None)
+        for off, label in labels.items():  # the header (or the copy rising to it) has it
+            label.setAlphaValue_(0.0 if off == self._header_day or
+                                 (coming and off == coming[0]) else 1.0)
+        t = 0.0
+        if coming:
+            off, u = coming
+            t = 1.0 - u / rise
+            t = t * t * (3 - 2 * t)  # ease in and out
+            title, when = day_title(off)
+            size = 13 + 3 * t
+            self._float_title.setStringValue_(title)
+            self._float_title.setFont_(_font(size, AppKit.NSFontWeightSemibold))
+            self._float_title.sizeToFit()
+            fw = self._float_title.frame().size.width
+            in_list = self._scroll.frame().origin.y + u + 8     # where the small label is
+            in_hdr = self._hdr.frame().origin.y + 4             # where the big title goes
+            ty = in_list + (in_hdr - in_list) * t
+            self._float_title.setFrameOrigin_((_PAD + 2, ty))
+            self._float_date.setStringValue_(when)
+            self._float_date.setFrame_(((_PAD + 2 + fw + 8.5, ty + 2 + 3 * t),
+                                        (_W - fw - 3 * _PAD, 15)))
+        for f in (self._float_title, self._float_date):
+            f.setHidden_(not coming)
+        # The old title rides up out of its strip and fades as the new one arrives.
+        tw = self._today.frame().size.width
+        self._today.setFrameOrigin_((_PAD + 2, 4 - t * _HDR_H))
+        self._date.setFrameOrigin_((_PAD + tw + 8, 9 - t * _HDR_H))
+        for f in (self._today, self._date):
+            f.setAlphaValue_(1.0 - t)
+
+    @objc.python_method
+    def _load_earlier(self):
+        nxt = next((d for d in self._stats.earlier if d not in self._days), None)
+        if nxt is None or self._loading_day is not None:
+            return
+        self._loading_day = nxt
+
+        def work():
+            rows = gather_day(_db_path(), nxt)
+            self.performSelectorOnMainThread_withObject_waitUntilDone_(
+                "dayReady:", (nxt, rows), False)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    @objc.typedSelector(b"v@:@")
+    def dayReady_(self, result):
+        offset, rows = result
+        self._loading_day = None
+        if rows is None:
+            return
+        if not rows:  # listed but empty: skip it next time
+            self._stats.earlier = [d for d in self._stats.earlier if d != offset]
+        self._days[offset] = rows
+        if self._panel.isVisible() and self._setup_key is None and self._stats.rows_ok:
+            self._update_timeline(self._stats.rows)
 
     def _is_at_bottom(self):
         doc = self._scroll.documentView()
@@ -1090,8 +1316,9 @@ class StatusBarController(NSObject):
             self._status_btn.setFrame_((f.origin, (w, f.size.height)))
             self._panel.invalidateCursorRectsForView_(self._status_btn)
 
-        self._update_day_header()
-        if s.rows_ok and s.day_offset == self._day_offset:
+        if self._header_day is None or self._today.stringValue() != day_title(self._header_day)[0]:
+            self._set_header_day(self._header_day or 0, force=True)
+        if s.rows_ok:
             self._update_timeline(s.rows, scroll_to_bottom=self._just_opened)
 
     @objc.python_method
@@ -1102,9 +1329,8 @@ class StatusBarController(NSObject):
         if setup.done():
             if self._setup_key is not None:  # just finished: back to the timeline
                 self._setup_key = None
-                self._rows_key = None
-                for view in (self._date, self._prev, self._next):
-                    view.setHidden_(False)
+                self._sections = None
+                self._date.setHidden_(False)
                 self._journal_row.setLabel_("Open journal")
                 self._journal_row.setAction_("onOpenJournal:")
             return False
@@ -1122,8 +1348,7 @@ class StatusBarController(NSObject):
         if key != self._setup_key:
             self._setup_key = key
             self._today.setStringValue_(title)
-            for view in (self._date, self._prev, self._next):
-                view.setHidden_(True)
+            self._date.setHidden_(True)
             view, h = build_checklist(perms, _W - 2 * _PAD, self)
             self._scroll.setDocumentView_(view)
             self._timeline_h = h
@@ -1156,44 +1381,21 @@ class StatusBarController(NSObject):
         self._refresh_stats_async()
 
     @objc.python_method
-    def _update_day_header(self):
-        title, date = day_title(self._day_offset)
-        if self._today.stringValue() != title:
-            self._today.setStringValue_(title)
-            self._layout()
-        self._date.setStringValue_(date)
-        self._next.setEnabled_(self._day_offset > 0)
-        self._next.setAlphaValue_(1.0 if self._day_offset > 0 else 0.3)
-        has_prev = self._stats.has_prev and self._stats.day_offset == self._day_offset
-        self._prev.setEnabled_(has_prev)
-        self._prev.setAlphaValue_(1.0 if has_prev else 0.3)
-
-    @objc.python_method
-    def _go_to_day(self, offset):
-        offset = max(0, offset)
-        going_back = offset > self._day_offset
-        has_prev = self._stats.has_prev and self._stats.day_offset == self._day_offset
-        if offset == self._day_offset or (going_back and not has_prev):
-            return  # nothing earlier to go back to
-        self._day_offset = offset
-        self._just_opened = True  # land at the end of that day
-        self._update_day_header()
-        self._refresh_stats_async()
-
-    def onPrevDay_(self, _sender):
-        self._go_to_day(self._day_offset + 1)
-
-    def onNextDay_(self, _sender):
-        self._go_to_day(self._day_offset - 1)
+    def _set_header_day(self, offset, force=False):
+        if offset == self._header_day and not force:
+            return
+        self._header_day = offset
+        title, when = day_title(offset)
+        self._today.setStringValue_(title)
+        self._date.setStringValue_(when)
+        self._layout()
 
     def onToday_(self, _sender):
-        self._go_to_day(0)
+        self._scroll.scrollToBottom(animate=True)
 
     def _refresh_stats_async(self, counts=False):
-        offset = self._day_offset
-
         def work():
-            stats = gather_stats(_db_path(), counts=counts, day_offset=offset)
+            stats = gather_stats(_db_path(), counts=counts)
             self.performSelectorOnMainThread_withObject_waitUntilDone_(
                 "statsReady:", stats, False
             )
@@ -1209,8 +1411,7 @@ class StatusBarController(NSObject):
         if self._panel.isVisible():
             self._update_header()
             self._place_panel()
-            if stats.day_offset == self._day_offset:
-                self._just_opened = False
+            self._just_opened = False
 
     def _update_training_ui(self):
         # Training has no panel UI for now; the cat still thinks while it runs.
@@ -1221,8 +1422,11 @@ class StatusBarController(NSObject):
     # ── Show / hide ─────────────────────────────────────────────────────
 
     def _show(self):
-        self._just_opened = True
-        self._day_offset = 0  # the panel always opens on today
+        self._just_opened = True  # the panel always opens at now
+        if self._days_date != date.today():  # offsets moved on: "yesterday" is new
+            self._days_date = date.today()
+            self._days.clear()
+            self._sections = None
         self._running = _is_running()
         self._update_training_ui()
         self._update_header()
@@ -1360,6 +1564,9 @@ _PIDFILE = Path(__file__).resolve().parent.parent / "data" / "menubar.pid"
 
 
 def main():
+    # Days load on a background thread; hand the main thread the GIL back
+    # sooner so scrolling doesn't wait on it.
+    sys.setswitchinterval(0.001)
     # Single-instance guard
     _PIDFILE.parent.mkdir(parents=True, exist_ok=True)
     if _PIDFILE.exists():
