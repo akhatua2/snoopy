@@ -8,8 +8,9 @@
 // anonymous `python3` entries tied to whichever interpreter happens to be
 // installed.
 //
-// Started with no arguments (double-clicked in Finder), it makes sure the
-// menu bar agent is running and exits, so it never starts a duplicate.
+// Started with no arguments (opened from the Dock, Finder or Spotlight), it
+// makes sure the menu bar agent is running, asks it to open the journal
+// window and exits, so it never starts a duplicate.
 
 import Foundation
 
@@ -21,6 +22,13 @@ guard let root = info["SnoopyRoot"] as? String else {
 
 var args = Array(CommandLine.arguments.dropFirst())
 if args.isEmpty {
+    // A marker for an agent that is only now starting, a notification for
+    // one already running; whichever sees it first opens the window.
+    let marker = root + "/data/.open-journal"
+    FileManager.default.createFile(atPath: marker, contents: nil)
+    DistributedNotificationCenter.default().postNotificationName(
+        NSNotification.Name("com.snoopy.openJournal"), object: nil, userInfo: nil,
+        deliverImmediately: true)
     let kick = Process()
     kick.executableURL = URL(fileURLWithPath: "/bin/launchctl")
     kick.arguments = ["kickstart", "gui/\(getuid())/com.snoopy.menubar"]

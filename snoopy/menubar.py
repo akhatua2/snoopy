@@ -1027,6 +1027,13 @@ class StatusBarController(NSObject):
         NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
             2.0, self, "startTrainingSchedule:", None, False
         )
+        # Opening Snoopy.app (Dock, Finder, Spotlight) asks for the journal.
+        AppKit.NSDistributedNotificationCenter.defaultCenter().addObserver_selector_name_object_(
+            self, "openJournalRequested:", "com.snoopy.openJournal", None
+        )
+        NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+            1.0, self, "openJournalRequested:", None, False
+        )
         self._refresh_stats_async(counts=False)
         self._animate()
         return self
@@ -1580,6 +1587,20 @@ class StatusBarController(NSObject):
     def _restart_daemon_bg():
         subprocess.run(["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{_PLIST_LABEL}"],
                        capture_output=True)
+
+    @objc.typedSelector(b"v@:@")
+    def openJournalRequested_(self, _note):
+        """Snoopy.app was opened: show the journal if it asked within the last minute."""
+        import snoopy.config as config
+
+        marker = config.DATA_DIR / ".open-journal"
+        try:
+            fresh = time.time() - marker.stat().st_mtime < 60
+            marker.unlink()
+        except OSError:
+            return
+        if fresh:
+            self.onOpenJournal_(None)
 
     def onOpenJournal_(self, _sender):
         self._hide()
