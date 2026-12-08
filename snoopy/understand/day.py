@@ -166,6 +166,7 @@ class Episode:
     sent: list[float] = field(default_factory=list)
     detours: list[tuple[str, float]] = field(default_factory=list)
     detours_into: str = ""   # set on a side trip: the key of the thread it joined
+    windows: set[str] = field(default_factory=set)    # app names as the window log has them
 
 
 @dataclass
@@ -392,8 +393,8 @@ def build_episodes(conn: sqlite3.Connection, start: float, end: float,
     eps: list[Episode] = []
     open_by_key: dict[str, Episode] = {}
     last: Episode | None = None
-    for ts, app, title, dur, ki, mi, act in rows:
-        app = (app or "").replace("‎", "").strip()
+    for ts, raw_app, title, dur, ki, mi, act in rows:
+        app = (raw_app or "").replace("\u200e", "").strip()
         if not app or app in config.WINDOW_EXCLUDED_APPS:
             continue
         eff = journal._effective_active(dur, ki, mi, act)
@@ -408,6 +409,7 @@ def build_episodes(conn: sqlite3.Connection, start: float, end: float,
         ep.end = max(ep.end, ts + eff)
         ep.active_s += eff
         ep.apps[icon] += eff
+        ep.windows.add(raw_app)
         h = dt.datetime.fromtimestamp(ts).hour
         ep.hours[h] += eff
         open_by_key[key] = ep
@@ -752,13 +754,15 @@ def now_row(rows: list[Row]) -> Row | None:
 
 def _frame(conn: sqlite3.Connection, members: list[Thread]) -> tuple[float, str] | None:
     """(time, path) of the newest kept screenshot taken during one of the
-    threads' own episodes (not their side trips)."""
-    spans = [(e.start, e.end) for t in members for e in t.episodes if not e.detours_into]
+    threads' own episodes (not their side trips) and showing that episode's
+    app, so a frame from the moment you switched away never lands on it."""
     best = None
-    for a, b in spans:
+    for e in (e for t in members for e in t.episodes if not e.detours_into and e.windows):
+        apps = sorted(e.windows)
         r = conn.execute(
             "SELECT timestamp, path FROM screen_frames WHERE timestamp BETWEEN ? AND ? "
-            "AND path IS NOT NULL ORDER BY timestamp DESC LIMIT 1", (a, b + 5)).fetchone()
+            f"AND path IS NOT NULL AND app_name IN ({','.join('?' * len(apps))}) "
+            "ORDER BY timestamp DESC LIMIT 1", (e.start, e.end + 5, *apps)).fetchone()
         if r and (best is None or r[0] > best[0]):
             best = r
     return (best[0], best[1]) if best else None
