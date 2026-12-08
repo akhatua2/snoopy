@@ -486,8 +486,10 @@ def _others(conn: sqlite3.Connection, a: float, b: float) -> list[tuple[float, s
     return out
 
 
-def timeline(conn: sqlite3.Connection, a: float, b: float) -> list[tuple[float, str]]:
-    """Every log event in [a, b), in time order, as (ts, text)."""
+def timeline(conn: sqlite3.Connection, a: float, b: float,
+             device_note: bool = True) -> list[tuple[float, str]]:
+    """Every log event in [a, b), in time order, as (ts, text). `device_note`
+    marks the owner's messages found late and sent while this Mac sat idle."""
     owner = journal._owner()
     ev: list[tuple[float, str]] = []
     for ts, app, title, dur, act in _rows(
@@ -500,10 +502,9 @@ def timeline(conn: sqlite3.Connection, a: float, b: float) -> list[tuple[float, 
         ev.append((s, f"window: {app} | {_clip(title, 70)} — {round(e - s)}s in front, "
                       f"{round(share)}s with your input"))
     earlier: set[tuple] = set()   # threads already given their lead-up
-    idle: bool | None = None      # was this Mac unused around these minutes?
-    for ts, app, chat, who, text, mine, sent in _rows(
+    for ts, app, chat, who, text, mine, sent, seen in _rows(
             conn, "SELECT coalesce(sent_at, timestamp), app, chat, sender, text, from_me,"
-                  " sent_at FROM chat_messages WHERE coalesce(sent_at, timestamp) >= ?"
+                  " sent_at, timestamp FROM chat_messages WHERE coalesce(sent_at, timestamp) >= ?"
                   " AND coalesce(sent_at, timestamp) < ?", (a, b)):
         if sent is not None and _day_shifted(conn, app, chat, who, text, sent):
             continue
@@ -523,11 +524,12 @@ def timeline(conn: sqlite3.Connection, a: float, b: float) -> list[tuple[float, 
                 ev.append((ets, f"(earlier in this {app} chat, {_hm(ets)}) [{chat}] "
                                 f"{owner if emine else ewho}: {_clip(etext, 200)}"))
         where = ""
-        if mine:
-            if idle is None:
-                idle = presence.measure(conn, a, b).input_s < presence.MIN_INPUT_S
-            if idle:   # found later on screen; the Mac wasn't in use when it went
-                where = " (sent from another device, this Mac wasn't in use then)"
+        # Found on screen well after it went, with no input on this Mac just
+        # before sending: it was sent from somewhere else.
+        if (device_note and mine and sent is not None and seen - sent > LATE_S
+                and presence.measure(conn, sent - 120, sent + 15).input_s
+                < presence.MIN_INPUT_S):
+            where = " (sent from another device, this Mac wasn't in use then)"
         ev.append((ts, f"{app} chat [{chat}] {owner if mine else who}{where}: "
                        f"{_clip(text, 200)}"))
     for ts, contact, mine, text, chat in _rows(
@@ -765,6 +767,29 @@ def _to_json(items: list[Item]) -> str:
     return json.dumps([it.__dict__ for it in items])
 
 
+def _keep_ids(old: list[Item], new: list[Item], a: float) -> list[Item]:
+    """A slice read again keeps the ids Mid already points at: a new item
+    citing the same log lines or screenshots as an old one takes its id, the
+    rest get ids past the old ones so they can't be mistaken for them."""
+    if not old:
+        return new
+    def cites(it: Item) -> set:
+        return {("l", round(x[0], 3)) for x in it.logs} | {("f", f) for f in it.frames}
+    taken: set[str] = set()
+    n = 1 + max(int(o.id.rsplit(":", 1)[1]) for o in old)
+    out: list[Item] = []
+    for it in new:
+        best = max(((len(cites(it) & cites(o)), o.id) for o in old if o.id not in taken),
+                   default=(0, ""))
+        if best[0]:
+            taken.add(best[1])
+            out.append(Item(**{**it.__dict__, "id": best[1]}))
+        else:
+            out.append(Item(**{**it.__dict__, "id": f"{int(a)}:{n}"}))
+            n += 1
+    return out
+
+
 def items_of(raw: str | None) -> list[Item]:
     try:
         return [Item(**d) for d in json.loads(raw or "[]")]
@@ -775,7 +800,7 @@ def items_of(raw: str | None) -> list[Item]:
 # ── the queue ─────────────────────────────────────────────────────────────
 
 def has_activity(conn: sqlite3.Connection, a: float, b: float) -> tuple[int, int]:
-    return len(frames(conn, a, b)), len(timeline(conn, a, b))
+    return len(frames(conn, a, b)), len(timeline(conn, a, b, device_note=False))
 
 
 def enqueue(conn: sqlite3.Connection, now: float) -> int:
@@ -815,11 +840,16 @@ def _late_messages(conn: sqlite3.Connection, first: float) -> list[tuple[float]]
                      " ('slices_late_chat', ?)", (str(top),))
         return []
     mark = int(row[0])
-    rows = conn.execute(
-        "SELECT id, sent_at FROM chat_messages WHERE id > ? AND from_me = 1"
-        " AND sent_at IS NOT NULL AND timestamp - sent_at > ? AND sent_at >= ?",
-        (mark, LATE_S, first)).fetchall()
+    # Fix the upper end first: rows stored while this runs wait for next time.
     top = conn.execute("SELECT MAX(id) FROM chat_messages").fetchone()[0] or mark
+    rows = conn.execute(
+        "SELECT id, sent_at FROM chat_messages m WHERE id > ? AND id <= ? AND from_me = 1"
+        " AND sent_at IS NOT NULL AND timestamp - sent_at > ? AND sent_at >= ?"
+        # a new copy of a message already stored (its text changed) isn't news
+        " AND NOT EXISTS (SELECT 1 FROM chat_messages o WHERE o.id < m.id"
+        " AND o.app = m.app AND o.chat = m.chat AND o.sender IS m.sender"
+        " AND o.sent_at = m.sent_at)",
+        (mark, top, LATE_S, first)).fetchall()
     conn.execute("UPDATE schema_meta SET value = ? WHERE key = 'slices_late_chat'", (str(top),))
     starts = {floor(sent) for _id, sent in rows}
     if not starts:
@@ -889,6 +919,8 @@ def read_slice(conn: sqlite3.Connection, provider, a: float, now: float, load_im
     except ValueError as e:  # the reply wasn't the JSON asked for
         return _retry(conn, a, now, f"reply: {e}")
     items = parse(a, raw, req, prev)
+    old = conn.execute("SELECT items FROM slices WHERE start = ?", (a,)).fetchone()
+    items = _keep_ids(items_of(old[0] if old else None), items, a)
     usage = getattr(provider, "last_usage", None)
     conn.execute("UPDATE slices SET state = 'done', items = ?, frames = ?, logs = ?,"
                  " cost_usd = ?, done_at = ?, error = NULL, presence = ? WHERE start = ?",

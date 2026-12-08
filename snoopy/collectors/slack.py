@@ -9,8 +9,8 @@ by message content to avoid redundant storage.
 Timing strategy:
 - Base interval is 2s (cheap NSWorkspace frontmost check).
 - On focus-in: immediate first scrape.
-- While focused: re-scrape every 2s, so a message sent right before
-  switching chats is still on screen for one read.
+- While focused: re-scrape every 2s while you type or click (a message sent
+  right before switching chats is still on screen for one read), else 10s.
 - On focus-out: one final scrape to catch last-second sends/reactions.
 """
 
@@ -30,9 +30,22 @@ from snoopy.redact import redact_values
 log = logging.getLogger(__name__)
 
 _SLACK_BUNDLE = "com.tinyspeck.slackmacgap"
-# Seconds between reads while Slack stays focused. A read takes under a
-# second; reading often catches a message sent just before switching chats.
-_REFETCH_S = 2
+# Seconds between reads while Slack stays focused: every 2s while you're
+# typing or clicking (a message sent just before switching chats is still on
+# screen for one read), every 10s while you only read.
+_REFETCH_S = 10
+_REFETCH_ACTIVE_S = 2
+_ACTIVE_S = 10     # input this recent counts as typing or clicking
+
+
+def _input_age() -> float:
+    """Seconds since the last keystroke or click anywhere."""
+    try:
+        import Quartz
+        return Quartz.CGEventSourceSecondsSinceLastEventType(
+            Quartz.kCGEventSourceStateHIDSystemState, Quartz.kCGAnyInputEventType)
+    except Exception:
+        return 0.0
 _BACKFILL_KEY = "slack_chat_messages_v2"  # v2: without "APP" / "replied to a thread:" badges
 
 
@@ -142,7 +155,8 @@ class SlackCollector(BaseCollector):
         now = time.time()
 
         # If Slack was already focused, throttle fetches to every _REFETCH_S
-        if self._was_frontmost and (now - self._last_fetch_ts) < _REFETCH_S:
+        every = _REFETCH_ACTIVE_S if _input_age() < _ACTIVE_S else _REFETCH_S
+        if self._was_frontmost and (now - self._last_fetch_ts) < every:
             return
 
         self._was_frontmost = True

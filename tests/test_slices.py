@@ -241,3 +241,28 @@ def test_message_sent_while_mac_idle_is_from_another_device(conn):
     chat(conn, seen=T0 + 3600, sent=T0 + 360, text="typed here")
     lines = [t for _, t in slices.timeline(conn, T0 + 300, T0 + 600)]
     assert not any("another device" in t for t in lines)
+
+
+def test_new_copy_of_a_stored_message_doesnt_reread(conn):
+    now = T0 + 3600
+    slices.enqueue(conn, now)
+    conn.execute("UPDATE slices SET state = 'done'")
+    chat(conn, seen=T0 + 10 * 60 + 40, sent=T0 + 10 * 60 + 30, text="haha")   # caught live
+    chat(conn, seen=now, sent=T0 + 10 * 60 + 30, text="haha\nLast reply 2 hours ago")
+    slices.enqueue(conn, now)
+    assert conn.execute("SELECT COUNT(*) FROM slices WHERE state = 'pending'").fetchone()[0] == 0
+
+
+def test_message_caught_right_away_gets_no_device_note(conn):
+    chat(conn, seen=T0 + 65, sent=T0 + 60, text="quick")
+    assert not any("another device" in t for _, t in slices.timeline(conn, T0, T0 + 300))
+
+
+def test_reread_keeps_item_ids(conn):
+    def it(i, logs):
+        return slices.Item(id=f"{int(T0)}:{i}", slice=T0, text=f"t{i}", who=[], apps=[],
+                           background=False, minutes=1, frames=[], continues=None, logs=logs)
+    old = [it(0, [[T0 + 1, "a"]]), it(1, [[T0 + 2, "b"]])]
+    new = [it(0, [[T0 + 2, "b"]]), it(1, [[T0 + 9, "new"]])]
+    got = slices._keep_ids(old, new, T0)
+    assert [g.id for g in got] == [f"{int(T0)}:1", f"{int(T0)}:2"]

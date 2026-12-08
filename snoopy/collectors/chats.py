@@ -26,6 +26,7 @@ _SLACK_CHAT_RE = re.compile(r"\((?:DM|Channel|Group DM|Private channel)\)$")
 # Lines Slack's reader picks up around a message that aren't part of it.
 _SLACK_NOISE_RE = re.compile(
     r"\n(?:last reply (?:today|yesterday|\w+ \d+\w*)? ?at [\d:]+ ?[ap]m|"
+    r"last reply (?:\d+ \w+ ago|just now)|"
     r"(?:today|yesterday) at [\d:]+ ?[ap]m|\d+ repl(?:y|ies)|view thread)\s*$", re.I)
 
 
