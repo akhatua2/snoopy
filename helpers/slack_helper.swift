@@ -66,7 +66,10 @@ func parseWindowTitle(_ title: String) -> (workspace: String, channel: String) {
     // Format: "Channel - Workspace - Slack"
     // or:     "Channel - Workspace - N new item(s) - Slack"
     // or:     "Workspace - Slack"
-    let parts = title.components(separatedBy: " - ")
+    // Newer Slack adds a window tag at the end: "... - Slack [Main]".
+    let bare = title.replacingOccurrences(of: #"\s*\[[^\]]*\]$"#, with: "",
+                                          options: .regularExpression)
+    let parts = bare.components(separatedBy: " - ")
     if parts.count >= 4, parts.last == "Slack" {
         return (workspace: parts[1], channel: parts[0])
     } else if parts.count == 3, parts.last == "Slack" {

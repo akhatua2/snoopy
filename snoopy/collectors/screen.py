@@ -85,6 +85,8 @@ class ScreenCollector(BaseCollector):
         self._bundles: dict[int, str] = {}
         self._leave: _Shot | None = None
         self._next_prune = 0.0
+        self._yours = ""      # the app you last gave input to
+        self._last_poll = 0.0
         self._cpu_s = 0.0
         self._cycles = 0
 
@@ -115,6 +117,21 @@ class ScreenCollector(BaseCollector):
         front = self._front(windows)
         if front is None or front.owner in config.WINDOW_EXCLUDED_APPS:
             return  # nothing in front, or the screen saver / login window
+        # Input since the last poll: whatever is in front is what you're on.
+        # An app that comes to the front with no input at all wasn't brought
+        # there by you (an agent driving the screen, a window stealing
+        # focus): it isn't what you looked at, so it isn't kept.
+        if not self._yours or idle <= now - self._last_poll:
+            self._yours = front.owner
+        self._last_poll = now
+        if front.owner != self._yours:
+            if front.wid != self._policy.focus_key:
+                self._trace(f"{front.owner}: skipped, came to the front without your input")
+                self._flush_leave(now)
+                self._policy.focus(front.wid, now)
+                self._policy.skip(now)
+            return
+
         if front.wid != self._policy.focus_key:
             self._flush_leave(now)
             self._policy.focus(front.wid, now)

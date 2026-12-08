@@ -181,6 +181,18 @@ class TestNotes:
         brief = journal.build_brief(conn, journal.Session(T0, T0 + 600, 600))
         assert "SCREEN NOTES" in brief and "Code: note 1" in brief
 
+    def test_a_browser_note_isnt_told_about_older_claude_prompts(self, conn):
+        """A prompt typed ten minutes before belongs to another window: a
+        coding app's note may use it, a Hulu tab's note may not."""
+        conn.execute("INSERT INTO claude_events (timestamp, session_id, message_type,"
+                     " content_preview) VALUES (?, 's', 'user', 'refactor the parser')",
+                     (T0 - 600,))
+        frame(conn, T0, "Google Chrome")
+        frame(conn, T0 + 120, "Code")
+        chrome, code = notes.pending_runs(conn, T0 + 700)
+        assert "refactor the parser" not in notes.run_brief(conn, chrome)
+        assert "refactor the parser" in notes.run_brief(conn, code)
+
 
 # ── sessions ────────────────────────────────────────────────────────────
 
@@ -618,3 +630,15 @@ def test_checking_mail_every_hour_isnt_one_all_day_thread(conn):
     for i in range(1, 6):
         window(conn, T0 + i * 45 * 60, "Mail", 6, title="Inbox")  # quick checks
     assert [(k, round(s)) for k, s in keys(conn, T0 + 5 * 3600)] == [("app:Mail", 300)]
+
+
+def test_the_claude_window_says_which_session_is_open(conn):
+    for sid, title, cwd, ts in [("a", "Fix the parser", "/Users/x/ledger", T0 - 50),
+                                ("b", "Plan the panel", "/Users/x/snoopy", T0 - 40)]:
+        conn.execute("INSERT INTO claude_sessions (session_id, title, cwd, last_ts) "
+                     "VALUES (?, ?, ?, ?)", (sid, title, cwd, ts))
+    # The latest prompt was in the ledger session, but the panel one is in front.
+    conn.execute("INSERT INTO claude_events (timestamp, session_id, message_type, cwd, "
+                 "content_preview) VALUES (?, 'a', 'user', '/Users/x/ledger', 'go')", (T0 - 30,))
+    window(conn, T0, "Claude", 600, title="Plan the panel - Claude Code")
+    assert [k for k, _s in keys(conn, T0 + 700)] == ["work:snoopy"]

@@ -17,6 +17,7 @@ def _make_collector():
     db = MagicMock()
     c = PageContentCollector(buf, db)
     c.setup()
+    c._private = MagicMock(is_private=lambda win: False)  # a normal window
     return c, buf
 
 
@@ -464,3 +465,29 @@ class TestDeepScrape:
         event = buf.push.call_args[0][0]
         content = json.loads(event.values[4])
         assert content[0]["text"] == long_text
+
+
+def test_nothing_is_read_from_a_private_window(monkeypatch):
+    """Chrome's window name doesn't say "Incognito": the browser is asked,
+    and a window it can't place counts as private too."""
+    from snoopy.collectors import pagecontent
+    from snoopy.screen.privacy import PrivateWindows, Win
+
+    win = Win(7, 1, "Google Chrome", "com.google.Chrome", "Discord", (0, 0, 800, 600), 0)
+    fetched = []
+    monkeypatch.setattr(pagecontent, "_fetch_page_content", lambda: fetched.append(1) or {})
+    monkeypatch.setattr(pagecontent.privacy, "front_window", lambda pid, bundle: win)
+
+    running = MagicMock()
+    running.runningApplicationsWithBundleIdentifier_.return_value = [
+        MagicMock(processIdentifier=lambda: 1)]
+    monkeypatch.setattr(pagecontent, "NSRunningApplication", running)
+
+    c = object.__new__(pagecontent.PageContentCollector)
+    c._private = PrivateWindows(ask=lambda bundle: [])  # Chrome lists no match
+    assert c._fetch() is None
+    from snoopy.screen.privacy import BrowserWindow
+    c._private = PrivateWindows(ask=lambda b: [BrowserWindow(True, win.rect, "Discord")])
+    assert c._fetch() is None
+    c._private = PrivateWindows(ask=lambda b: [BrowserWindow(False, win.rect, "Discord")])
+    assert c._fetch() == {} and fetched == [1]

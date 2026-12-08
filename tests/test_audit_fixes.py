@@ -248,3 +248,84 @@ def test_db_schema_has_migrated_columns(tmp_path):
     d.close()
     assert isinstance(sqlite3.connect(str(tmp_path / "x.db")), sqlite3.Connection)
     assert os.path.exists(tmp_path / "x.db")
+
+
+class TestWhoWroteIt:
+    def _parse(self, tmp_path, entries):
+        from snoopy.collectors.claude import parse_transcript
+        path = tmp_path / "s.jsonl"
+        _jsonl(path, entries)
+        return [(e["message_type"], e["content_preview"]) for e in parse_transcript(path)[0]
+                if e["message_type"] in ("user", "scheduled", "agent")]
+
+    def test_only_what_the_person_typed_is_theirs(self, tmp_path):
+        base = {"type": "user", "timestamp": "2026-12-07T10:00:00Z", "sessionId": "s"}
+        entries = [
+            {**base, "message": {"content": "fix the panel"}, "turnOrigin": "human"},
+            {**base, "message": {"content": "Refresh the tracker"}, "turnOrigin": "scheduled",
+             "isMeta": True, "promptSource": "system"},
+            {**base, "message": {"content": "Another session sent a message"}, "isMeta": True},
+            {**base, "message": {"content": "summary of earlier"}, "isCompactSummary": True},
+            {**base, "message": {"content": "You are auditing x"}, "isSidechain": True},
+            {**base, "message": {"content": "<system-reminder>\nno folder\n</system-reminder>\n"
+                                            "make it faster"}, "turnOrigin": "human"},
+        ]
+        assert self._parse(tmp_path, entries) == [
+            ("user", "fix the panel"), ("scheduled", "Refresh the tracker"),
+            ("agent", "You are auditing x"), ("user", "make it faster")]
+
+
+def test_a_forked_session_doesnt_store_its_history_twice(buf, db, tmp_path, monkeypatch):
+    projects = tmp_path / "projects"
+    (projects / "p").mkdir(parents=True)
+    monkeypatch.setattr("snoopy.config.CLAUDE_PROJECTS_DIR", projects)
+    first = {"type": "user", "timestamp": "2026-12-07T10:00:00Z", "sessionId": "a",
+             "message": {"content": "start"}}
+    said = {"type": "user", "timestamp": "2026-12-07T10:00:05Z", "sessionId": "a",
+            "message": {"content": "go with the cat"}}
+    c = ClaudeCollector(buf, db)
+    c.setup()
+    c.collect()  # first run indexes only
+    time.sleep(0.02)
+    _jsonl(projects / "p" / "a.jsonl", [first, said])
+    c.collect()
+    buf.flush()
+    # Forked: the new session's file repeats the history under its own id.
+    fork = {**said, "sessionId": "b"}
+    later = {"type": "user", "timestamp": "2026-12-07T10:01:00Z", "sessionId": "b",
+             "message": {"content": "now the fork"}}
+    _jsonl(projects / "p" / "b.jsonl", [{**first, "sessionId": "b"}, fork, later])
+    c.collect()
+    buf.flush()
+    rows = db._ensure_conn().execute(
+        "SELECT content_preview FROM claude_events ORDER BY timestamp").fetchall()
+    assert [r[0] for r in rows] == ["start", "go with the cat", "now the fork"]
+
+
+def test_old_subagent_briefs_are_not_the_persons_turns(tmp_path):
+    from snoopy.collectors.claude import ClaudeCollector
+    from snoopy.db import Database
+
+    db = Database(path=tmp_path / "t.db")
+    db.open()
+    db.executemany("INSERT INTO claude_events (timestamp, session_id, message_type,"
+                   " content_preview) VALUES (?, ?, ?, ?)",
+                   [(1.0, "agent-a1", "user", "You are auditing snoopy"),
+                    (1.0, "agent-a1", "user", "<system-reminder>\nX\n</system-reminder>"),
+                    (2.0, "sess-1", "user", "what I typed")])
+    c = object.__new__(ClaudeCollector)
+    c.db = db
+    c._repair_agent_turns()
+    rows = db.query("SELECT session_id, message_type, content_preview FROM claude_events"
+                    " ORDER BY id")
+    assert rows == [("agent-a1", "agent", "You are auditing snoopy"),
+                    ("sess-1", "user", "what I typed")]
+    db.close()
+
+
+def test_a_business_text_tag_isnt_part_of_the_sender():
+    """Messages tags filtered business texts ("48073(smsft)"); it's still 48073."""
+    from snoopy.collectors.messages import _resolve_phone
+    assert _resolve_phone("48073(smsft)", {}) == "48073"
+    assert _resolve_phone("+18337072732(smsfp)", {}) == "+18337072732"
+    assert _resolve_phone("Rahul (sms)", {}) == "Rahul (sms)"  # not a tag: a name

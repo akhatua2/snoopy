@@ -15,14 +15,22 @@ Each assistant message's content is a list of blocks:
 
 import json
 import logging
+import re
+import time
 from pathlib import Path
 
 import snoopy.config as config
 from snoopy._native import parse_transcript as _parse_transcript_rs
 from snoopy.buffer import Event
 from snoopy.collectors.base import BaseCollector
+from snoopy.redact import redact
 
 log = logging.getLogger(__name__)
+
+_REPAIR_KEY = "claude_turns_repaired_v1"
+_AGENT_REPAIR_KEY = "claude_agent_turns_repaired_v1"
+_REMINDER_RE = re.compile(r"<system-reminder>.*?(?:</system-reminder>|$)", re.S)
+_REPAIR_DAYS = 14
 
 
 def parse_transcript(transcript_path: Path, since_offset: int = 0) -> tuple[list[dict], int]:
@@ -126,6 +134,78 @@ class ClaudeCollector(BaseCollector):
         self._initialized = bool(self._file_state)
         if not self.db.scalar("SELECT 1 FROM claude_sessions LIMIT 1"):
             self._backfill_sessions()
+        if not self.db.exists("SELECT 1 FROM schema_meta WHERE key = ?", (_REPAIR_KEY,)):
+            self._repair_turns()
+        if not self.db.exists("SELECT 1 FROM schema_meta WHERE key = ?", (_AGENT_REPAIR_KEY,)):
+            self._repair_agent_turns()
+
+    def _repair_agent_turns(self) -> None:
+        """One-off: subagents' transcripts read by the old parser were stored
+        under their own "agent-…" ids, their briefs as the person's turns and
+        the reminders glued to them as turns of their own. They're briefs."""
+        rows = self.db.query("SELECT id, content_preview FROM claude_events"
+                             " WHERE session_id LIKE 'agent-%' AND message_type = 'user'")
+        relabel, drop = [], []
+        for rid, text in rows:
+            words = _REMINDER_RE.sub("", text or "").strip()
+            if words:
+                relabel.append((words, rid))
+            else:
+                drop.append((rid,))
+        if relabel:
+            self.db.executemany("UPDATE claude_events SET message_type = 'agent',"
+                                " content_preview = ? WHERE id = ?", relabel)
+        if drop:
+            self.db.executemany("DELETE FROM claude_events WHERE id = ?", drop)
+        self.db.executemany("INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)",
+                            [(_AGENT_REPAIR_KEY, str(time.time()))])
+        log.info("[claude] subagent briefs: %d relabelled, %d reminders dropped",
+                 len(relabel), len(drop))
+
+    def _repair_turns(self) -> None:
+        """One-off: rows stored before the parser knew who wrote each turn.
+        Re-read the recent transcripts and, for their sessions, mark scheduled
+        runs and agents' briefs as such, drop text the app added (reminders,
+        other sessions' messages), and drop copies from forked sessions."""
+        since = time.time() - _REPAIR_DAYS * 86400
+        turns: dict[float, tuple[str, str]] = {}
+        sessions: set[str] = set()
+        projects_dir = config.CLAUDE_PROJECTS_DIR
+        for path in projects_dir.rglob("*.jsonl") if projects_dir.exists() else []:
+            try:
+                if path.stat().st_mtime < since:
+                    continue
+                parsed, _ = parse_transcript(path)
+            except Exception:  # noqa: BLE001 - one bad file shouldn't stop the rest
+                continue
+            for ev in parsed:
+                sessions.add(ev["session_id"])
+                if ev["message_type"] in ("user", "scheduled", "agent"):
+                    turns.setdefault(ev["timestamp"], (ev["message_type"],
+                                                       redact(ev["content_preview"])))
+        rows = self.db.query("SELECT id, timestamp, session_id FROM claude_events "
+                             "WHERE message_type = 'user' AND timestamp >= ?", (since,))
+        fix, drop = [], []
+        for rid, ts, sid in rows:
+            if sid not in sessions:
+                continue  # its transcript is gone: leave it as it is
+            if ts in turns:
+                fix.append((*turns[ts], rid))
+            else:
+                drop.append((rid,))
+        self.db.executemany("UPDATE claude_events SET message_type = ?, content_preview = ? "
+                            "WHERE id = ?", fix)
+        self.db.executemany("DELETE FROM claude_events WHERE id = ?", drop)
+        copies = [(r[0],) for r in self.db.query(
+            "SELECT id FROM claude_events e WHERE timestamp >= ? AND EXISTS (SELECT 1 FROM "
+            "claude_events o WHERE o.timestamp = e.timestamp AND o.message_type = "
+            "e.message_type AND o.content_preview = e.content_preview AND o.id < e.id)",
+            (since,))]
+        self.db.executemany("DELETE FROM claude_events WHERE id = ?", copies)
+        self.db.executemany("INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)",
+                            [(_REPAIR_KEY, str(time.time()))])
+        log.info("[%s] repaired turns: %d relabelled, %d dropped, %d copies removed",
+                 self.name, sum(1 for t, _c, _i in fix if t != "user"), len(drop), len(copies))
 
     def _backfill_sessions(self) -> None:
         """Name every session already on disk (one-off, a few seconds)."""
@@ -181,6 +261,7 @@ class ClaudeCollector(BaseCollector):
 
         all_events: list[Event] = []
         session_rows: list[tuple] = []
+        batch: set[tuple] = set()
         for jsonl_path in projects_dir.rglob("*.jsonl"):
             str_path = str(jsonl_path)
             current_mtime = jsonl_path.stat().st_mtime
@@ -194,6 +275,7 @@ class ClaudeCollector(BaseCollector):
             self._file_state[str_path] = (current_mtime, new_offset)
             if is_new_file and parsed:
                 parsed = self._drop_already_stored(parsed)
+            parsed = self._drop_copies(parsed, batch)
 
             events, rows = to_db(parsed)
             all_events.extend(events)
@@ -232,5 +314,24 @@ class ClaudeCollector(BaseCollector):
                 out.append(ev)
         if len(out) < len(parsed):
             log.info("[%s] skipped %d events already stored from a moved transcript",
+                     self.name, len(parsed) - len(out))
+        return out
+
+    def _drop_copies(self, parsed: list[dict], batch: set[tuple]) -> list[dict]:
+        """Claude Code copies a transcript's history when a session is forked
+        (under the new session's id) or moved to another folder, so the same
+        event can arrive twice: same moment, same kind, same text. Keep the
+        first. ``batch`` holds what this cycle already kept."""
+        out = []
+        for ev in parsed:
+            key = (ev["timestamp"], ev["message_type"], redact(ev["content_preview"]))
+            if ev["message_type"] != "session_title" and (key in batch or self.db.scalar(
+                    "SELECT 1 FROM claude_events WHERE timestamp = ? AND message_type = ? "
+                    "AND content_preview = ? LIMIT 1", key)):
+                continue
+            batch.add(key)
+            out.append(ev)
+        if len(out) < len(parsed):
+            log.info("[%s] skipped %d events copied from another transcript",
                      self.name, len(parsed) - len(out))
         return out

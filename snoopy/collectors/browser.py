@@ -27,6 +27,9 @@ from snoopy.collectors.base import BaseCollector
 
 log = logging.getLogger(__name__)
 
+_SEARCH_SAME_S = 10 * 60  # the same term again this soon is the same search
+_SEARCH_DEDUP_KEY = "search_repeats_dropped_v1"
+
 # Strip leading notification count prefix from browser titles: "(1) " → ""
 _NOTIF_COUNT_RE = re.compile(r"^\(\d+\)\s+")
 
@@ -47,6 +50,27 @@ class BrowserCollector(BaseCollector):
         # (Chrome History is ~57 MB and was copied 3x every 30s).
         self._sigs: dict[str, tuple] = {}
         self._cycle_copies: dict[str, str] | None = None
+        if not self.db.exists("SELECT 1 FROM schema_meta WHERE key = ?", (_SEARCH_DEDUP_KEY,)):
+            self._drop_repeat_searches()
+
+    def _drop_repeat_searches(self) -> None:
+        """Remove searches stored before repeats were skipped: a row whose
+        term was already searched in that browser in the minutes before."""
+        rows = self.db.query("SELECT id, timestamp, browser, lower(trim(term))"
+                             " FROM search_events ORDER BY timestamp, id")
+        last: dict[tuple, float] = {}
+        drop = []
+        for rid, ts, browser, term in rows:
+            prev = last.get((browser, term))
+            if prev is not None and ts - prev < _SEARCH_SAME_S:
+                drop.append((rid,))
+                continue
+            last[(browser, term)] = ts
+        if drop:
+            self.db.executemany("DELETE FROM search_events WHERE id = ?", drop)
+        self.db.executemany("INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)",
+                            [(_SEARCH_DEDUP_KEY, str(time.time()))])
+        log.info("[browser] removed %d repeated searches", len(drop))
 
     @staticmethod
     def _signature(path: Path) -> tuple:
@@ -168,6 +192,20 @@ class BrowserCollector(BaseCollector):
         finally:
             self._cleanup_db(tmp)
 
+
+    def _searched_lately(self, browser: str, term: str, ts: float, pending: list) -> bool:
+        """Whether this search was already logged. Chrome keeps a row per
+        results page, and one search makes several (redirects, reloads,
+        switching to Images): the same term within _SEARCH_SAME_S is one."""
+        low = term.strip().lower()
+        for ev in pending:
+            if ev.values[2] == browser and ev.values[1].strip().lower() == low \
+                    and abs(ts - ev.values[0]) < _SEARCH_SAME_S:
+                return True
+        return self.db.exists(
+            "SELECT 1 FROM search_events WHERE browser = ? AND lower(trim(term)) = ?"
+            " AND timestamp BETWEEN ? AND ?",
+            (browser, low, ts - _SEARCH_SAME_S, ts + _SEARCH_SAME_S))
     def _collect_chromium_searches(self, browser: str, db_path: Path) -> None:
         """Collect search terms from Chrome/Arc keyword_search_terms table."""
         if not db_path.exists():
@@ -222,16 +260,18 @@ class BrowserCollector(BaseCollector):
             events = []
             max_id = int(last_url_id)
             for url_id, term, url, visit_time in cur:
+                max_id = max(max_id, url_id)
                 if visit_time:
                     ts = (visit_time - _CHROME_EPOCH_OFFSET) / 1_000_000
                 else:
                     ts = time.time()
+                if self._searched_lately(browser, term, ts, events):
+                    continue
                 events.append(Event(
                     table="search_events",
                     columns=["timestamp", "term", "browser", "url"],
                     values=(ts, term, browser, url),
                 ))
-                max_id = max(max_id, url_id)
             conn.close()
 
             if events:

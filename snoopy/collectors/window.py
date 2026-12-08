@@ -14,12 +14,18 @@ import time
 
 import Quartz
 from AppKit import NSScreen, NSWorkspace
+from ApplicationServices import (
+    AXUIElementCopyAttributeValue,
+    AXUIElementCreateApplication,
+    AXUIElementSetAttributeValue,
+)
 
 import snoopy.config as config
 from snoopy.buffer import Event
 from snoopy.collectors import permissions
 from snoopy.collectors.base import BaseCollector
 from snoopy.collectors.system import display_asleep
+from snoopy.screen import privacy
 
 log = logging.getLogger(__name__)
 
@@ -69,6 +75,79 @@ def _get_chromium_tab_title(bundle_id: str) -> tuple[str, bool]:
     if result.returncode == 0:
         return result.stdout.strip(), True
     return "", _NOT_AUTHORIZED not in result.stderr
+
+_AX_DEPTH = 14
+
+
+def _ax(e, attr):
+    err, v = AXUIElementCopyAttributeValue(e, attr, None)
+    return v if err == 0 else None
+
+
+def _page_title(pid: int) -> str:
+    """The title of the page inside an app's focused window, for apps whose
+    window is only named after the app (Claude: "Claude", where the page says
+    which session is open). Electron apps build their accessibility tree only
+    once asked to, which AXManualAccessibility does."""
+    app = AXUIElementCreateApplication(pid)
+    AXUIElementSetAttributeValue(app, "AXManualAccessibility", True)
+    win = _ax(app, "AXFocusedWindow")
+    # Depth-first: the window's own page comes before any it embeds (a
+    # browser pane beside the chat), in tree order.
+    stack = [(win, 0)] if win is not None else []
+    while stack:
+        e, depth = stack.pop()
+        if _ax(e, "AXRole") == "AXWebArea":
+            return str(_ax(e, "AXTitle") or "")
+        if depth < _AX_DEPTH:
+            stack += [(c, depth + 1) for c in reversed(list(_ax(e, "AXChildren") or []))]
+    return ""
+
+
+_MAIL_BUNDLE = "com.apple.mail"
+_MAIL_REFRESH_S = 5.0  # reading the selected email costs ~0.2 s of AX calls
+# Parts of the message list that hold no list of emails: not searched.
+_MAIL_SKIP_ROLES = {"AXOutline", "AXRow", "AXWebArea", "AXToolbar"}
+_MAIL_WHEN_RE = re.compile(
+    r"^(?:\d{1,2}:\d{2}\s?[AP]M|Yesterday|Monday|Tuesday|Wednesday|Thursday|Friday|"
+    r"Saturday|Sunday|\d{1,2}/\d{1,2}/\d{2,4})$")
+
+
+def _mail_open_email(pid: int) -> str:
+    """The email selected in Mail's message list, as "subject — sender
+    (mailbox)": Mail's window only names the mailbox ("All Inboxes")."""
+    app = AXUIElementCreateApplication(pid)
+    win = _ax(app, "AXFocusedWindow")
+    stack = [(win, 0)] if win is not None else []
+    table = None
+    while stack and table is None:
+        e, depth = stack.pop()
+        role = _ax(e, "AXRole")
+        if role == "AXTable":
+            table = e
+        elif role not in _MAIL_SKIP_ROLES and depth < 8:
+            stack += [(c, depth + 1) for c in reversed(list(_ax(e, "AXChildren") or []))]
+    rows = list(_ax(table, "AXSelectedRows") or []) if table is not None else []
+    if not rows:
+        return ""
+    texts: list[str] = []
+    stack = [(rows[0], 0)]
+    while stack and len(texts) < 5:
+        e, depth = stack.pop()
+        if _ax(e, "AXRole") == "AXStaticText":
+            v = _ax(e, "AXValue")
+            if isinstance(v, str) and v.strip():
+                texts.append(v.strip())
+        elif depth < 4:
+            stack += [(c, depth + 1) for c in reversed(list(_ax(e, "AXChildren") or []))]
+    # The row reads: sender, [mailbox,] when, subject, preview.
+    when = next((i for i, t in enumerate(texts) if _MAIL_WHEN_RE.match(t)), -1)
+    if when < 1 or when + 1 >= len(texts):
+        return ""
+    sender, subject = texts[0], texts[when + 1]
+    mailbox = f" ({texts[1]})" if when == 2 else ""
+    return f"{subject} — {sender}{mailbox}"
+
 
 # CGEventSource event type constants
 _kCGEventKeyDown = 10
@@ -122,6 +201,9 @@ class WindowCollector(BaseCollector):
         self._last_ts: float = 0.0
         self._last_tick: float = 0.0
         self._active_s: float = 0.0
+        self._private = privacy.PrivateWindows()
+        self._mail_email: str = ""
+        self._mail_read_ts: float = 0.0
 
     def teardown(self) -> None:
         """On shutdown or restart, write out the window that's still open:
@@ -177,8 +259,24 @@ class WindowCollector(BaseCollector):
             title, allowed = _get_chromium_tab_title(bundle_id)
             permissions.note("Automation", app_name, allowed)
 
-        # Never record what is open in private / incognito windows
-        if title and _PRIVATE_TITLE_RE.search(title):
+        # A window named only after its app, or not at all, says nothing: read the page
+        # inside it (which Claude session, which Slack channel).
+        if title in (app_name, "") and pid and bundle_id not in _CHROMIUM_BUNDLE_IDS:
+            title = _page_title(pid) or title
+
+        # Mail's window names the mailbox; the open email is what's read.
+        if bundle_id == _MAIL_BUNDLE and pid:
+            if now - self._mail_read_ts >= _MAIL_REFRESH_S:
+                self._mail_email = _mail_open_email(pid)
+                self._mail_read_ts = now
+            title = self._mail_email or title
+
+        # Never record what is open in private / incognito windows. Chrome
+        # doesn't say so in the window's name: ask the browser (cached per
+        # window), as the screenshots do.
+        if (title and _PRIVATE_TITLE_RE.search(title)) or (
+                bundle_id in privacy.BROWSERS
+                and self._private.is_private(privacy.front_window(pid, bundle_id))):
             title = PRIVATE_WINDOW_TITLE
 
         # Strip browser audio indicator (🔊) from titles

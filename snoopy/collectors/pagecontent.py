@@ -24,12 +24,14 @@ import time
 from collections import OrderedDict
 from urllib.parse import urlparse
 
-from AppKit import NSWorkspace
+from AppKit import NSRunningApplication, NSWorkspace
 
 import snoopy.config as config
 from snoopy.buffer import Event
-from snoopy.collectors import permissions
+from snoopy.collectors import chats, permissions
 from snoopy.collectors.base import BaseCollector
+from snoopy.redact import redact_values
+from snoopy.screen import privacy
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +40,7 @@ _REFETCH_S = 10
 _MIN_EMIT_GAP_S = 60       # same URL, small change: store at most once a minute
 _MIN_NEW_FRACTION = 0.2    # ...unless >=20% of lines are new
 _RECENT_KEEP = 500         # snapshot hashes remembered across URLs
+_BACKFILL_KEY = "instagram_chat_messages_v3"  # v3: without senders' names in the text
 _MAX_CONTENT_BYTES = 256 * 1024
 
 
@@ -96,6 +99,35 @@ class PageContentCollector(BaseCollector):
         self._last_lines: set[str] = set()
         self._last_emit_ts: float = 0
         self._pending: dict | None = None
+        self._private = privacy.PrivateWindows()
+        if not self.db.exists("SELECT 1 FROM schema_meta WHERE key = ?", (_BACKFILL_KEY,)):
+            self._backfill()
+
+    def _backfill(self) -> None:
+        """Store each DM of the Instagram pages kept before chat_messages
+        existed, once."""
+        # Rebuilt from the pages: v1 read the pinned banner as message text,
+        # v2 kept senders' names inside the text.
+        self.db.executemany("DELETE FROM chat_messages WHERE app = ?", [("instagram",)])
+        pages = []
+        for ts, url, content in self.db.query(
+                "SELECT timestamp, url, content FROM page_content_events"
+                " WHERE url LIKE '%instagram.com/direct/t/%' ORDER BY timestamp"):
+            try:
+                pages.append((ts, url, json.loads(content)))
+            except (TypeError, json.JSONDecodeError):
+                continue
+        # Senders' names from every page first: an early page may show a
+        # name that only a later one marks as a name.
+        for _, url, lines in pages:
+            chats.learn_instagram_names(url, lines)
+        rows = [redact_values(ev.values) for ts, url, lines in pages
+                for ev in chats.instagram_messages(url, lines, ts)]
+        if rows:
+            self.db.batch_insert("chat_messages", chats.COLUMNS, rows)
+        self.db.executemany("INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)",
+                            [(_BACKFILL_KEY, str(time.time()))])
+        log.info("[pagecontent] stored %d Instagram messages from earlier pages", len(rows))
 
     def _emit(self, data: dict, force: bool = False) -> None:
         content = data.get("content", [])
@@ -107,6 +139,9 @@ class PageContentCollector(BaseCollector):
         # is not user content.
         if url.startswith("chrome://"):
             return
+        # DMs are kept one row per message, from every scrape (repeats are
+        # skipped by key), so none is lost to the page throttling below.
+        self.buffer.push_many(chats.instagram_messages(url, content, time.time()))
 
         if url != self._last_url:
             self._flush_pending()
@@ -173,13 +208,23 @@ class PageContentCollector(BaseCollector):
             ),
         ))
 
+    def _fetch(self) -> dict | None:
+        """The front Chrome window's page, unless that window is incognito
+        (or can't be told apart): nothing is read from private windows.
+        Chrome's window name doesn't say, so the browser is asked."""
+        apps = NSRunningApplication.runningApplicationsWithBundleIdentifier_(_CHROME_BUNDLE)
+        if not apps or self._private.is_private(
+                privacy.front_window(int(apps[0].processIdentifier()), _CHROME_BUNDLE)):
+            return None
+        return _fetch_page_content()
+
     def collect(self) -> None:
         focused = _chrome_is_frontmost()
 
         if not focused:
             if self._was_frontmost:
                 self._was_frontmost = False
-                data = _fetch_page_content()
+                data = self._fetch()
                 if data and "error" not in data:
                     self._emit(data, force=True)
                 self._flush_pending()
@@ -194,7 +239,7 @@ class PageContentCollector(BaseCollector):
         self._was_frontmost = True
         self._last_fetch_ts = now
 
-        data = _fetch_page_content()
+        data = self._fetch()
         if not data or "error" in data:
             return
 

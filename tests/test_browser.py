@@ -200,6 +200,37 @@ class TestBrowserCollector:
         assert row[1] == "chrome"
         assert "google.com" in row[2]
 
+    def test_one_search_is_logged_once(self, buf, db, tmp_path, monkeypatch):
+        """Chrome keeps a row per results page; the same term again within
+        minutes is the same search. Twenty minutes later it's a new one."""
+        fake_chrome = tmp_path / "History"
+        _create_fake_chrome_db(fake_chrome)
+        now_chrome = int(time.time() * 1_000_000) + _CHROME_EPOCH_OFFSET
+        _add_search_terms(fake_chrome, now_chrome)
+        monkeypatch.setattr("snoopy.config.CHROME_HISTORY", fake_chrome)
+        monkeypatch.setattr("snoopy.config.ARC_HISTORY", tmp_path / "no_arc")
+        monkeypatch.setattr("snoopy.config.SAFARI_HISTORY", tmp_path / "no_safari")
+        monkeypatch.setattr("snoopy.config.FIREFOX_PROFILES", tmp_path / "no_ff")
+        c = BrowserCollector(buf, db)
+        c.setup()
+        c.collect()
+        buf.flush()
+
+        conn = sqlite3.connect(str(fake_chrome))
+        for uid, term, dt_s in [(3, "dunesday", 0), (4, "dunesday", 4), (5, "Dunesday ", 30),
+                                (6, "dunesday", 20 * 60)]:
+            t = now_chrome + dt_s * 1_000_000
+            conn.execute("INSERT INTO urls VALUES (?, ?, ?, 1, 0, ?)",
+                         (uid, f"https://google.com/search?q={term}&v={uid}", term, t))
+            conn.execute("INSERT INTO visits VALUES (?, ?, ?, 0, 0)", (uid, uid, t))
+            conn.execute("INSERT INTO keyword_search_terms VALUES (51, ?, ?, ?)",
+                         (uid, term, term.strip().lower()))
+        conn.commit()
+        conn.close()
+        c.collect()
+        buf.flush()
+        assert db.count("search_events") == 2
+
     def test_downloads_first_run_skips_then_collects_new(self, buf, db, tmp_path, monkeypatch):
         """Downloads: first run skips existing, second run collects new."""
         fake_chrome = tmp_path / "History"
