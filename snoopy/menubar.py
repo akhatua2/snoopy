@@ -157,6 +157,9 @@ def gather_rows(conn: sqlite3.Connection, now: float, day_offset: int = 0) -> li
     from snoopy.understand import day
 
     d = (datetime.fromtimestamp(now) - timedelta(days=day_offset)).date()
+    high = story_rows(conn, d, now, day_offset == 0)
+    if high:
+        return high
     rows = day.rows_for(conn, d, now)
     cur = day.now_row(rows) if day_offset == 0 else None
     rows.sort(key=lambda r: (r is cur, r.last_on))
@@ -164,6 +167,42 @@ def gather_rows(conn: sqlite3.Connection, now: float, day_offset: int = 0) -> li
                         r.headline, r.apps, r.minutes, r.frame, _thumbnail(r.frame),
                         _thumbnail(r.frame_back), r is cur)
             for r in rows]
+
+
+_NOW_S = 15 * 60  # the row you were on this recently is the "now" row
+
+
+def story_rows(conn: sqlite3.Connection, d, now: float, today: bool) -> list[TimelineRow]:
+    """The day's High rows (snoopy.understand.story), by your last real stay
+    on each; [] when the day has no story yet."""
+    from snoopy.understand import story
+
+    try:
+        data = story.load(conn, d)
+    except sqlite3.Error:
+        return []
+    if not data or not data.get("rows"):
+        return []
+    rows = sorted(data["rows"], key=lambda r: r.get("last") or r.get("end") or 0)
+    cur = rows[-1] if today and now - (rows[-1].get("end") or 0) < _NOW_S else None
+
+    def path(fid):
+        row = conn.execute("SELECT path FROM screen_frames WHERE id = ?", (fid,)).fetchone()
+        return row[0] if row else None
+
+    out = []
+    for r in rows:
+        # Conversations show who and where, not a screenshot of the chat.
+        newest = reversed(r.get("frames") or [])
+        shots = [] if r.get("people") else [p for p in map(path, newest) if p][:2]
+        front = shots[0] if shots else None
+        back = shots[1] if len(shots) > 1 else None
+        hours = list(r.get("hours") or [])
+        t = r.get("last") or r.get("start") or 0
+        out.append(TimelineRow("now" if r is cur else datetime.fromtimestamp(t).strftime("%-I:%M"),
+                               r.get("summary") or r.get("title") or "", list(r.get("apps") or []),
+                               hours, front, _thumbnail(front), _thumbnail(back), r is cur))
+    return out
 
 
 # Tables with a `timestamp` column

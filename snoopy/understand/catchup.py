@@ -6,7 +6,7 @@ days newest first, in short runs of consecutive slices so each slice still
 sees the one before it. Safe to run beside the daemon: a slice read twice only
 costs one extra call.
 
-    python -m snoopy.understand.catchup [--threads 4]
+    python -m snoopy.understand.catchup [--threads 8] [--tier default|flex]
 """
 
 from __future__ import annotations
@@ -52,12 +52,15 @@ def jobs(conn: sqlite3.Connection, now: float) -> list[list[float]]:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--threads", type=int, default=8)
+    ap.add_argument("--tier", default="default",
+                    help="default answers in seconds; flex is half price but queues")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     provider = get_provider()
     if provider is None:
         raise SystemExit("no OPENAI_API_KEY")
+    provider.tier = args.tier
     from snoopy.screen.sck import jpeg_bytes
     lock = threading.Lock()  # PyObjC loads Quartz lazily; keep image work on one thread at a time
 
