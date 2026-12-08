@@ -48,6 +48,7 @@ _W = 340
 _PAD = 14
 _RADIUS = 14.0
 _FPS = 12
+_FOLLOW_S = 4.0  # the cat watches the mouse this long after it stops
 _STATS_INTERVAL = 30.0  # refresh while the panel is open
 _ALERT_INTERVAL = 300.0  # background check that drives the "needs attention" cat
 
@@ -1325,6 +1326,24 @@ class StatusBarController(NSObject):
             return cat_icon.WAKE
         return cat_icon.IDLE
 
+    @objc.python_method
+    def _gaze(self, now: float) -> tuple[float, float] | None:
+        """Where the cat looks: at the mouse while it's moving (and for a
+        few seconds after), else None for its own glances. Reading the mouse
+        position needs no permission and costs next to nothing."""
+        mouse = AppKit.NSEvent.mouseLocation()
+        at = (round(mouse.x), round(mouse.y))
+        if at != getattr(self, "_mouse_at", None):
+            self._mouse_at, self._mouse_moved = at, now
+        if now - getattr(self, "_mouse_moved", -99.0) > _FOLLOW_S:
+            return None
+        win = self._item.button().window()
+        if win is None:
+            return None
+        f = win.frame()
+        return cat_icon.look_at(mouse.x - (f.origin.x + f.size.width / 2),
+                                mouse.y - (f.origin.y + f.size.height / 2))
+
     def _animate(self):
         state = self._current_state()
         now = time.monotonic()
@@ -1339,7 +1358,7 @@ class StatusBarController(NSObject):
             t = max(0.0, t - 1.0)  # pose(PEEK) hands over to idle at t=1
         elif state == cat_icon.IDLE and self._state_from == cat_icon.WAKE:
             t = max(0.0, t - cat_icon.WAKE_DURATION)
-        p = cat_icon.pose(state, t, reduce_motion=_reduce_motion())
+        p = cat_icon.pose(state, t, reduce_motion=_reduce_motion(), gaze=self._gaze(now))
 
         key = p.key()
         if key != self._icon_key:

@@ -116,8 +116,32 @@ def _idle(t: float) -> Pose:
     return Pose(blink=_blink(t), gaze_dx=gaze, ear_l_rot=_ear_twitch(t))
 
 
-def pose(state: str, t: float, reduce_motion: bool = False) -> Pose:
-    """Pose for `state`, `t` seconds after the state began."""
+_GAZE_MAX = (18.0, 14.0)  # how far the pupils move, as in the scripted glance
+_GAZE_STEP = 3.0          # gaze is rounded to this, so a moving mouse redraws rarely
+
+
+def look_at(dx: float, dy: float) -> tuple[float, float]:
+    """Gaze toward a point (dx, dy) screen points from the cat (y up), in
+    design units, rounded to a few steps. Full tilt once the point is about
+    two hundred points away; nearer points pull the eyes less."""
+    dist = math.hypot(dx, dy)
+    if dist < 1:
+        return 0.0, 0.0
+    reach = min(dist / 200.0, 1.0)
+    gx = _GAZE_MAX[0] * reach * dx / dist
+    gy = -_GAZE_MAX[1] * reach * dy / dist   # design space grows downward
+    q = lambda v: round(v / _GAZE_STEP) * _GAZE_STEP  # noqa: E731
+    return q(gx), q(gy)
+
+
+def pose(state: str, t: float, reduce_motion: bool = False,
+         gaze: tuple[float, float] | None = None) -> Pose:
+    """Pose for `state`, `t` seconds after the state began. ``gaze`` (from
+    look_at) makes an idle cat look there instead of its scripted glances."""
+    if state == IDLE and gaze is not None and not reduce_motion:
+        idle = _idle(t)
+        return Pose(blink=idle.blink, gaze_dx=gaze[0], gaze_dy=gaze[1],
+                    ear_l_rot=idle.ear_l_rot)
     if reduce_motion:
         return {
             SLEEP: Pose(eyes_closed=True),
