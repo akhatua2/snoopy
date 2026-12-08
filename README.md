@@ -17,8 +17,8 @@ durations, and context. The data never leaves your machine.
 | App launch / quit | `ps` process diffing | `app_events` | 10s |
 | Screen lock | `IORegistry` | `system_events` | 5s |
 | **Browsing** | | | |
-| Page visits | Chrome / Arc / Safari / Firefox | `browser_events` | 30s |
-| Active tab | AppleScript (Chromium) | (in `window_events`) | |
+| Page visits | Chrome / Arc / Brave / Edge (every profile), Safari, Firefox | `browser_events` | 30s |
+| Active tab | AppleScript (Chrome, Arc, Brave, Edge); Safari and Firefox give the window name only | (in `window_events`) | |
 | Page content | Accessibility (Chrome AX tree) | `page_content_events` | 2s |
 | **Communication** | | | |
 | iMessages | `~/Library/Messages/chat.db` | `message_events` | 15s |

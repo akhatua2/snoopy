@@ -83,43 +83,61 @@ class BrowserCollector(BaseCollector):
                 sig.append(None)
         return tuple(sig)
 
+    @staticmethod
+    def chromium_sources() -> list[tuple[str, str, Path, Path]]:
+        """(key, browser, History, Bookmarks) for every profile of every
+        Chromium browser: Default plus each "Profile N" folder with a
+        History file. Default keeps the browser's name as its key, so its
+        watermarks carry over from before profiles were read."""
+        out = []
+        for browser, default, marks in (
+                ("chrome", config.CHROME_HISTORY, config.CHROME_BOOKMARKS),
+                ("arc", config.ARC_HISTORY, config.ARC_BOOKMARKS),
+                ("brave", config.BRAVE_HISTORY, config.BRAVE_HISTORY.parent / "Bookmarks"),
+                ("edge", config.EDGE_HISTORY, config.EDGE_HISTORY.parent / "Bookmarks")):
+            out.append((browser, browser, default, marks))
+            root = default.parent.parent
+            try:
+                extra = sorted(root.glob("Profile *")) if root.is_dir() else []
+            except OSError:
+                extra = []
+            for d in extra:
+                if (d / "History").exists():
+                    out.append((f"{browser}:{d.name}", browser, d / "History", d / "Bookmarks"))
+        return out
+
     def collect(self) -> None:
         # Each source is isolated: a failure in one browser/table (e.g. a
         # transient Chrome WAL snapshot raising "no such table: visits") must
         # not skip the others, which is what happened when these ran inline.
-        chrome_hist, arc_hist = config.CHROME_HISTORY, config.ARC_HISTORY
-        chrome_bm, arc_bm = config.CHROME_BOOKMARKS, config.ARC_BOOKMARKS
-        tasks = (
-            ("chrome", lambda: self._collect_chromium("chrome", chrome_hist)),
-            ("arc", lambda: self._collect_chromium("arc", arc_hist)),
-            ("safari", self._collect_safari),
-            ("firefox", self._collect_firefox),
-            ("chrome searches", lambda: self._collect_chromium_searches("chrome", chrome_hist)),
-            ("arc searches", lambda: self._collect_chromium_searches("arc", arc_hist)),
-            ("chrome downloads", lambda: self._collect_chromium_downloads("chrome", chrome_hist)),
-            ("arc downloads", lambda: self._collect_chromium_downloads("arc", arc_hist)),
-            ("chrome bookmarks", lambda: self._collect_bookmarks("chrome", chrome_bm)),
-            ("arc bookmarks", lambda: self._collect_bookmarks("arc", arc_bm)),
-        )
-        sources = {
-            "chrome": chrome_hist, "arc": arc_hist,
-            "safari": config.SAFARI_HISTORY,
-        }
+        chromium = self.chromium_sources()
+        tasks = []
+        for key, browser, hist, bm in chromium:
+            tasks += [
+                (key, "", lambda b=browser, h=hist, k=key: self._collect_chromium(b, h, k)),
+                (key, " searches",
+                 lambda b=browser, h=hist, k=key: self._collect_chromium_searches(b, h, k)),
+                (key, " downloads",
+                 lambda b=browser, h=hist, k=key: self._collect_chromium_downloads(b, h, k)),
+                (key, " bookmarks", lambda b=browser, m=bm, k=key: self._collect_bookmarks(b, m, k)),
+            ]
+        tasks += [("safari", "", self._collect_safari), ("firefox", "", self._collect_firefox)]
+        sources = {key: hist for key, _b, hist, _m in chromium}
+        sources["safari"] = config.SAFARI_HISTORY
         current = {k: self._signature(p) for k, p in sources.items()}
         failed: set[str] = set()
         self._cycle_copies = {}
         try:
-            for label, fn in tasks:
-                src = label.split()[0]
-                if src in current and " bookmarks" not in label and \
+            for src, what, fn in tasks:
+                if src in current and what != " bookmarks" and \
                         self._sigs.get(src) == current[src]:
                     continue  # source DB unchanged since last good pass
                 try:
                     fn()
                 except Exception:
                     failed.add(src)
-                    log.exception("[%s] %s sub-collection failed", self.name, label)
-                    self.soft_error(f"{label} sub-collection failed")
+                    log.exception("[%s] %s%s sub-collection failed", self.name, src, what)
+                    self.soft_error(f"{src}{what} sub-collection failed")
         finally:
             for tmp in self._cycle_copies.values():
                 self._remove_copy(tmp)
@@ -128,12 +146,12 @@ class BrowserCollector(BaseCollector):
             if src not in failed:
                 self._sigs[src] = sig
 
-    def _collect_chromium(self, browser: str, db_path: Path) -> None:
+    def _collect_chromium(self, browser: str, db_path: Path, key: str = "") -> None:
         """Collect from Chrome or Arc (same Chromium schema)."""
         if not db_path.exists():
             return
 
-        watermark_key = f"{self.name}_{browser}"
+        watermark_key = f"{self.name}_{key or browser}"
         last_id = self.db.get_watermark(watermark_key)
 
         tmp = self._copy_db(db_path)
@@ -206,12 +224,12 @@ class BrowserCollector(BaseCollector):
             "SELECT 1 FROM search_events WHERE browser = ? AND lower(trim(term)) = ?"
             " AND timestamp BETWEEN ? AND ?",
             (browser, low, ts - _SEARCH_SAME_S, ts + _SEARCH_SAME_S))
-    def _collect_chromium_searches(self, browser: str, db_path: Path) -> None:
+    def _collect_chromium_searches(self, browser: str, db_path: Path, key: str = "") -> None:
         """Collect search terms from Chrome/Arc keyword_search_terms table."""
         if not db_path.exists():
             return
 
-        watermark_key = f"{self.name}_{browser}_search"
+        watermark_key = f"{self.name}_{key or browser}_search"
         last_url_id = self.db.get_watermark(watermark_key)
 
         tmp = self._copy_db(db_path)
@@ -281,12 +299,12 @@ class BrowserCollector(BaseCollector):
         finally:
             self._cleanup_db(tmp)
 
-    def _collect_chromium_downloads(self, browser: str, db_path: Path) -> None:
+    def _collect_chromium_downloads(self, browser: str, db_path: Path, key: str = "") -> None:
         """Collect file downloads from Chrome/Arc downloads table."""
         if not db_path.exists():
             return
 
-        watermark_key = f"{self.name}_{browser}_downloads"
+        watermark_key = f"{self.name}_{key or browser}_downloads"
         last_id = self.db.get_watermark(watermark_key)
 
         tmp = self._copy_db(db_path)
@@ -351,12 +369,12 @@ class BrowserCollector(BaseCollector):
         finally:
             self._cleanup_db(tmp)
 
-    def _collect_bookmarks(self, browser: str, bookmarks_path: Path) -> None:
+    def _collect_bookmarks(self, browser: str, bookmarks_path: Path, key: str = "") -> None:
         """Collect new bookmarks from Chrome/Arc Bookmarks JSON."""
         if not bookmarks_path.exists():
             return
 
-        watermark_key = f"{self.name}_{browser}_bookmarks"
+        watermark_key = f"{self.name}_{key or browser}_bookmarks"
         last_date_added = self.db.get_watermark(watermark_key)
 
         try:

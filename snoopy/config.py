@@ -143,6 +143,9 @@ ARC_HISTORY = Path("~/Library/Application Support/Arc/User Data/Default/History"
 ARC_BOOKMARKS = Path(
     "~/Library/Application Support/Arc/User Data/Default/Bookmarks"
 ).expanduser()
+BRAVE_HISTORY = Path(
+    "~/Library/Application Support/BraveSoftware/Brave-Browser/Default/History").expanduser()
+EDGE_HISTORY = Path("~/Library/Application Support/Microsoft Edge/Default/History").expanduser()
 SAFARI_HISTORY = Path("~/Library/Safari/History.db").expanduser()
 FIREFOX_PROFILES = Path("~/Library/Application Support/Firefox/Profiles").expanduser()
 

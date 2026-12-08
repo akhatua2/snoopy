@@ -32,12 +32,14 @@ log = logging.getLogger(__name__)
 _CHROMIUM_BUNDLE_IDS = {
     "com.google.Chrome",
     "company.thebrowser.Browser",  # Arc
+    "com.brave.Browser",
+    "com.microsoft.edgemac",
 }
 
 PRIVATE_WINDOW_TITLE = "(private window)"
 # Title suffixes browsers add to private windows
 _PRIVATE_TITLE_RE = re.compile(
-    r"\((Incognito|Private Browsing)\)|— Private Browsing$|Private Browsing$"
+    r"\((Incognito|Private Browsing)\)|— Private Browsing$|Private Browsing$|InPrivate"
 )
 
 _CHROMIUM_TAB_SCRIPTS = {
@@ -51,6 +53,12 @@ _CHROMIUM_TAB_SCRIPTS = {
         'tell application "Arc" to get title of active tab of front window'
     ),
 }
+# Brave and Edge share Chrome's dictionary (Edge calls its private windows
+# InPrivate, but its "mode" is still "incognito").
+for _bundle, _app in (("com.brave.Browser", "Brave Browser"),
+                      ("com.microsoft.edgemac", "Microsoft Edge")):
+    _CHROMIUM_TAB_SCRIPTS[_bundle] = _CHROMIUM_TAB_SCRIPTS["com.google.Chrome"].replace(
+        "Google Chrome", _app)
 
 
 # osascript's error when macOS hasn't let this app control the browser

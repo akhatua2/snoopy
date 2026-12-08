@@ -23,6 +23,8 @@ from snoopy.collectors import permissions
 _SCRIPTABLE_BROWSERS = {
     "com.google.Chrome": "Google Chrome",
     "company.thebrowser.Browser": "Arc",
+    "com.brave.Browser": "Brave Browser",
+    "com.microsoft.edgemac": "Microsoft Edge",
 }
 _CALENDAR_ID = "com.snoopy.calendar-helper"
 _TCC_DB = Path("~/Library/Application Support/com.apple.TCC/TCC.db").expanduser()

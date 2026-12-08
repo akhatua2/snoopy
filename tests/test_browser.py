@@ -10,6 +10,13 @@ from snoopy.collectors.browser import _CHROME_EPOCH_OFFSET, BrowserCollector
 from snoopy.db import Database
 
 
+@pytest.fixture(autouse=True)
+def _no_other_browsers(monkeypatch, tmp_path):
+    """Keep this Mac's Brave and Edge out of the tests."""
+    monkeypatch.setattr("snoopy.config.BRAVE_HISTORY", tmp_path / "brave" / "Default" / "History")
+    monkeypatch.setattr("snoopy.config.EDGE_HISTORY", tmp_path / "edge" / "Default" / "History")
+
+
 @pytest.fixture
 def db(tmp_path):
     d = Database(path=tmp_path / "test.db")
@@ -323,3 +330,19 @@ class TestBrowserCollector:
         assert row[1] == "New Site"
         assert row[2] == "Bookmarks bar"
         assert row[3] == "chrome"
+
+
+def test_every_chromium_profile_is_a_source(tmp_path, monkeypatch):
+    root = tmp_path / "Chrome"
+    for prof in ("Default", "Profile 3", "Profile 7", "System Profile"):
+        (root / prof).mkdir(parents=True)
+        (root / prof / "History").write_bytes(b"")
+    (root / "Profile 9").mkdir()                       # no History: never used
+    monkeypatch.setattr("snoopy.config.CHROME_HISTORY", root / "Default" / "History")
+    monkeypatch.setattr("snoopy.config.CHROME_BOOKMARKS", root / "Default" / "Bookmarks")
+    monkeypatch.setattr("snoopy.config.ARC_HISTORY", tmp_path / "no_arc" / "Default" / "History")
+    got = [(k, b, h.parent.name) for k, b, h, _m in BrowserCollector.chromium_sources()]
+    assert got[:3] == [("chrome", "chrome", "Default"),
+                       ("chrome:Profile 3", "chrome", "Profile 3"),
+                       ("chrome:Profile 7", "chrome", "Profile 7")]
+    assert [k for k, *_ in got[3:]] == ["arc", "brave", "edge"]
