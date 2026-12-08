@@ -50,7 +50,9 @@ func hasTimeMarker(_ s: String) -> Bool {
     s.contains("Yesterday") || s.contains("Today") ||
     // A thread reply's title says how long ago it was ("13 minutes ago.");
     // its link still carries the exact time.
-    s.hasSuffix(" ago.") || s.hasSuffix(" ago") || s.hasSuffix("just now.") ||
+    // and one sent seconds ago says "Just now."
+    s.lowercased().hasSuffix(" ago.") || s.lowercased().hasSuffix(" ago") ||
+    s.lowercased().hasSuffix("just now.") || s.lowercased().hasSuffix("just now") ||
     s.range(of: "\\d{1,2}:\\d{2}", options: .regularExpression) != nil
 }
 
