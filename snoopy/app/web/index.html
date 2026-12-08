@@ -117,6 +117,12 @@ h4 .x{margin-left:auto;color:var(--t4);font:500 13px var(--r);padding-left:8px}
 .items li>img,.items li>.noic{width:15px;height:15px;margin-top:2px}
 .items li.bg{color:var(--t3)}
 .items .m{font:11.5px/19px var(--r);color:var(--t4);white-space:nowrap}
+.low{padding:2px 4px 40px 0}
+.sl.away>div,.sl.mail>div{font:12.5px/17px var(--r);color:var(--t3)}
+.sl.mail>div{display:flex;gap:8px}
+.sl.mail img{width:15px;height:15px;margin-top:1px}
+.items li[data-ev]{cursor:pointer}
+.items li[data-ev]:hover>span:nth-child(2){color:#fff}
 .quote{grid-column:2/4;margin-top:5px;border-left:2px solid var(--rail);padding:1px 0 1px 10px;display:flex;flex-direction:column;gap:3px;font:12.5px/1.45 var(--r);color:var(--t2);-webkit-user-select:text}
 .quote b{font-weight:600;color:var(--t1)}
 .quote .me b{color:var(--sky)}
@@ -227,7 +233,7 @@ function hydrate(root) {
 }
 
 // ── state ──────────────────────────────────────────────────────────────
-const S = {days: [], date: null, day: null, zoom: "high", open: new Set(), openSt: new Set(), sel: null, mode: "day"};
+const S = {days: [], date: null, day: null, zoom: "high", open: new Set(), openSt: new Set(), openEv: new Set(), sel: null, mode: "day"};
 
 async function loadDays() {
   S.days = await snoopy.call("days");
@@ -302,6 +308,10 @@ function render() {
   const page = $("#daypage");
   let h = "";
   if (d.notice) h += `<p class="notice">${esc(d.notice.line)}<span>${esc(d.notice.detail)}</span></p>`;
+  if (S.zoom === "low") {
+    h += (d.low || []).length ? lowHtml(d.low) : `<p class="empty">${d.waiting ? "Snoopy is still reading this day. It'll show up here as it goes." : "Nothing from this day."}</p>`;
+    page.innerHTML = h; hydrate(page); renderInspector(); return;
+  }
   if (!d.rows.length) {
     h += `<p class="empty">${d.waiting ? "Snoopy is still reading this day. It'll show up here as it goes." : "Nothing from this day."}</p>`;
     page.innerHTML = h; return;
@@ -357,7 +367,24 @@ function slicesHtml(s) {
       </ul></div></div>`).join("")}</div>`;
 }
 
+// Low: every slice in time order. Click an item to see the log lines behind it.
+function lowHtml(list) {
+  return `<div class="slices low">${list.map(e => {
+    if (e.kind === "away") return `<div class="sl away"><div class="t">${hm(e.start)}</div><div>${esc(e.text)} until ${hm(e.end)}</div></div>`;
+    if (e.kind === "mail") return `<div class="sl mail"><div class="t">${hm(e.start)}</div><div><img data-app="Mail"><span>${esc(e.text)}</span></div></div>`;
+    return `<div class="sl" data-slice="${e.start}"><div class="t">${hm(e.start)}</div><div>
+      ${e.frames.length ? `<div class="strip">${e.frames.map(f => `<i data-frame="${f.id}" data-px="200" data-pick="${f.id}" class="${S.sel && S.sel.id === f.id ? "sel" : ""}"></i>`).join("")}</div>` : ""}
+      <ul class="items">${e.items.map(it => {
+        const open = S.openEv.has(it.id), logs = it.logs || [];
+        return `<li class="${it.background ? "bg" : ""}" ${logs.length ? `data-ev="${esc(it.id)}"` : ""}>${it.apps[0] ? `<img data-app="${esc(it.apps[0])}">` : `<span class="noic"></span>`}<span>${esc(it.text)}</span><span class="m">${it.background ? "background" : dur(it.minutes)}</span>
+          ${open ? `<div class="quote">${logs.map(l => `<span><em>${hm(l[0])}</em>${esc(l[1])}</span>`).join("")}</div>` : ""}</li>`;
+      }).join("")}</ul></div></div>`;
+  }).join("")}</div>`;
+}
+
 $("#daypage").addEventListener("click", e => {
+  const ev = e.target.closest("[data-ev]");
+  if (ev && !e.target.closest(".quote")) { const k = ev.dataset.ev; S.openEv.has(k) ? S.openEv.delete(k) : S.openEv.add(k); render(); return; }
   const pick = e.target.closest("[data-pick]");
   if (pick) { selectFrame(+pick.dataset.pick); return; }
   const t = e.target.closest("[data-toggle]");
@@ -424,7 +451,8 @@ async function renderInspector() {
 // What was going on when a screenshot was taken: the items that cite it,
 // else its slice's first item.
 function said(id) {
-  for (const r of S.day.rows) for (const st of r.stretches) for (const sl of st.slices || []) {
+  const all = (S.day.low || []).filter(e => e.kind === "slice");
+  for (const sl of all) {
     if (!sl.frames.some(f => f.id === id)) continue;
     const own = sl.items.filter(it => it.frames.includes(id));
     return (own.length ? own : sl.items.slice(0, 1)).map(it => it.text).join(" ");

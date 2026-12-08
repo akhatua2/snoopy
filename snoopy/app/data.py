@@ -66,6 +66,7 @@ def day(conn: sqlite3.Connection, date: str, now: float) -> dict:
     msg = slices.waiting_message(conn, now)
     if msg:
         out["notice"] = {"line": msg[0], "detail": msg[1]}
+    out["low"] = low(conn, d)
     if not s:
         return out
     items = s["items"]
@@ -79,6 +80,40 @@ def day(conn: sqlite3.Connection, date: str, now: float) -> dict:
     # now ends the day, and a morning glance doesn't pull a row to the top.
     out["rows"].sort(key=lambda r: r.get("last") or r.get("end") or 0)
     out["builtAt"] = s["built_at"]
+    return out
+
+
+def low(conn: sqlite3.Connection, d: dt.date) -> list[dict]:
+    """Every slice of the day in time order, with the stretches away from the
+    Mac and the emails that were records, for the Low view. Low shows all of
+    it, not just what Mid put in a row."""
+    import json
+
+    from snoopy.understand import presence
+    a, b = _midnight(d), _midnight(d + dt.timedelta(days=1))
+    out, off = [], []
+    for start, state, items, pres in conn.execute(
+            "SELECT start, state, items, presence FROM slices WHERE start >= ? AND start < ?"
+            " ORDER BY start", (a, b)):
+        p = presence.of_json(pres)
+        if p and p.off_mac:
+            off.append(start)
+        its = json.loads(items or "[]") if state == "done" else []
+        if not its:
+            continue
+        fs = slices.pick(slices.frames(conn, start, start + slices.SLICE_S), MAX_STRIP)
+        out.append({"kind": "slice", "start": start, "items": its,
+                    "frames": [{"id": f[0], "ts": f[1], "app": f[2]} for f in fs]})
+    for st in presence.stretches(conn, off):
+        out.append({"kind": "away", "start": st.start, "end": st.end, "text": st.text})
+    try:
+        for ts, note in conn.execute(
+                "SELECT timestamp, note FROM mail_events WHERE kind = 'fact' AND note IS NOT NULL"
+                " AND timestamp >= ? AND timestamp < ?", (a, b)):
+            out.append({"kind": "mail", "start": ts, "text": note})
+    except sqlite3.OperationalError:
+        pass
+    out.sort(key=lambda e: (e["start"], e["kind"] != "away"))
     return out
 
 

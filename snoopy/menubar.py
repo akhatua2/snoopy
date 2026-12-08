@@ -1644,4 +1644,9 @@ def main():
 
 
 if __name__ == "__main__":
+    # Run as `-m snoopy.menubar`, this file is __main__. The window imports
+    # snoopy.menubar for app icons, and a second copy would define _Panel
+    # again, which PyObjC refuses: make that import find this one.
+    import sys
+    sys.modules.setdefault("snoopy.menubar", sys.modules[__name__])
     main()
