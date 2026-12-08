@@ -399,7 +399,8 @@ def _shade_mask(img, area: Rect, shade: int):
     Quartz.CGContextDrawImage(ctx, ((0, 0), (w, h)), crop)
     gray = bytes(Quartz.CGDataProviderCopyData(
         Quartz.CGImageGetDataProvider(Quartz.CGBitmapContextCreateImage(ctx))))
-    provider = Quartz.CGDataProviderCreateWithData(None, gray.translate(_paint_table(shade)), w * h, None)
+    paint = gray.translate(_paint_table(shade))
+    provider = Quartz.CGDataProviderCreateWithData(None, paint, w * h, None)
     return Quartz.CGImageCreate(w, h, 8, 8, w, Quartz.CGColorSpaceCreateDeviceGray(),
                                 Quartz.kCGImageAlphaNone, provider, None, False,
                                 Quartz.kCGRenderingIntentDefault)

@@ -138,7 +138,8 @@ def test_cover_paints_artwork_under_the_controls():
     poster = _image(64, 36)  # light gray
     art = streaming.Artwork(fetch=lambda s, v: streaming.Art("24", poster))
     win = _win(1, rect=(50, 50, 700, 500))
-    out, n = streaming.cover(img, (0, 0, w, h), 1.0, streaming.candidates([win], set(), (0, 0, w, h)), art,
+    cands = streaming.candidates([win], set(), (0, 0, w, h))
+    out, n = streaming.cover(img, (0, 0, w, h), 1.0, cands, art,
                              ask=lambda b: [("https://www.hulu.com/watch/e1", win.rect)])
     assert n == 1
     assert _pixel(out, 400, 250)[0] > 100      # player middle: the (dimmed) poster
@@ -151,7 +152,8 @@ def test_cover_does_nothing_without_a_black_box():
     img = _image(800, 600)
     art = streaming.Artwork(fetch=lambda s, v: streaming.Art("24", None))
     win = _win(1, rect=(0, 0, 800, 600))
-    out, n = streaming.cover(img, (0, 0, 800, 600), 1.0, streaming.candidates([win], set(), (0, 0, 800, 600)), art,
+    cands = streaming.candidates([win], set(), (0, 0, 800, 600))
+    out, n = streaming.cover(img, (0, 0, 800, 600), 1.0, cands, art,
                              ask=lambda b: [("https://www.hulu.com/watch/e1", win.rect)])
     assert n == 0 and out is img
 
