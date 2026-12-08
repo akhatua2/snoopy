@@ -9,8 +9,10 @@ Every pass (`UNDERSTAND_INTERVAL`, 90 s) it does two things, cheapest first:
    frames are noted; the session you're in now gets a provisional label at
    most every `SESSION_RELABEL_S`, which the final one replaces.
 
-Blocks and time per project are read off the labelled sessions on demand
-(`journal.blocks`), so they need no calls of their own. Without an API key
+3. Rows. Today's threads (one per person, channel, project or page; see
+   snoopy.understand.day) are grouped by one call into the few rows of the
+   Today timeline, at once when a new thread appears, otherwise at most every
+   `SESSION_RELABEL_S`. Without an API key
 the worker does nothing. After a failed call it waits `_BACKOFF_S` before
 trying again, so a bad key or an outage costs one request, not one per pass.
 """
@@ -25,7 +27,7 @@ import time
 import snoopy.config as config
 from snoopy import journal
 from snoopy.collectors.base import BaseCollector
-from snoopy.understand import notes
+from snoopy.understand import day, notes
 from snoopy.understand.provider import get_provider
 
 log = logging.getLogger(__name__)
@@ -79,6 +81,7 @@ class Understander:
             done["notes"] = notes.write_notes(self.conn, self.provider, now,
                                              load_image=self.load_image)
             done["labels"] = self._label(now)
+            done["labels"] += day.label_rows(self.conn, self.provider, _midnight(now), now)
         except Exception as e:  # noqa: BLE001 - keep the daemon alive
             self.failed_at = now
             log.warning("[understand] pass failed, pausing %d min: %s", _BACKOFF_S // 60, e)

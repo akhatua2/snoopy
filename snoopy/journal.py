@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS activity_sessions (
     outcome TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_activity_sessions_start ON activity_sessions(start_ts);
+
 """
 
 _LABEL_SCHEMA = {
@@ -78,33 +79,34 @@ _LABEL_SCHEMA = {
     "additionalProperties": False,
 }
 
-_LABEL_PROMPT = """You are writing one entry in {owner}'s private activity \
-journal, based on raw logs of a short stretch of computer use. {owner} is the \
-reader; address them as "you". When {owner}'s own name appears in the logs \
-(author lists, accounts, profiles), that is them, not someone else.
+_LABEL_PROMPT = """You are labelling one stretch of {owner}'s computer use \
+for their private timeline, from raw logs. {owner} is the reader. When \
+{owner}'s own name appears in the logs (author lists, accounts), that is them.
 
 The logs are split into WHAT YOU DID, SCREEN NOTES, ON YOUR SCREEN and \
-BACKGROUND. Only WHAT YOU DID is your own action or writing. SCREEN NOTES were \
-written from screenshots taken during the session; trust them for what was \
-on screen, and the logs for exact names and times. ON YOUR SCREEN is content you \
-looked at, usually written by other people: say you "read" or "looked at" it, \
-never that it is yours or that you wrote it. Ignore BACKGROUND unless it \
-clearly connects to what you did.
+BACKGROUND. Only WHAT YOU DID is their own action. SCREEN NOTES were read from \
+screenshots; trust them for what was on screen and the logs for exact names. \
+ON YOUR SCREEN is mostly other people's content: they read or looked at it. \
+Ignore BACKGROUND unless it clearly connects.
 
-Do not assume documents, papers, abstracts or comments belong to you. Shared \
-docs often hold other people's work; say "your" only when the logs show you \
-authored it. Otherwise describe it neutrally (e.g. "read comments on abstracts \
-in the lab's feedback doc").
+Credit: when Claude Code or another agent was working, the agent made the file \
+changes and ran the commands. Their part is what they asked for and decided, \
+so write "had Claude Code add X", not "added X".
+
+Keep it short. Name the one main thing; leave out side activity (unrelated \
+searches, a quick look at messages or social media) entirely. Never invent \
+details. Start with a verb, no "You".
 
 Write:
-- title: 3-8 words naming the main activity of THIS session, specific to its logs.
-- summary: 1-3 sentences, specific and factual: the documents, papers, repos, \
-people and searches involved and what you did with them. Never combine \
-unrelated items into one claim and never add details that are not in the logs.
+- title: 2-6 words, sentence case, naming this stretch's main activity. Don't \
+repeat the project name. Example: "Cost tracking for model calls".
+- summary: one sentence, at most 16 words. Example: "Had Claude Code log every \
+model call's tokens and price."
 - category: one of {categories}.
-- project: the project or topic this belongs to (short name), or "" if none.
-- outcome: what changed by the end (sent, merged, fixed, decided, drafted, \
-learned), in one short sentence, or "" if nothing visibly changed.
+- project: the project or topic it belongs to, a short name (Title as the \
+project calls itself), or "" if none.
+- outcome: the concrete result in at most 10 words ("PR #17 updated", \
+"reply drafted, not sent"), or "" if nothing visibly changed.
 
 Activity logs:
 {brief}"""
@@ -250,7 +252,8 @@ def screen_notes(conn: sqlite3.Connection, start: float, end: float) -> list[str
             for ts, app, did in rows]
 
 
-def build_brief(conn: sqlite3.Connection, s: Session, notes: bool = True) -> str:
+def build_brief(conn: sqlite3.Connection, s: Session, notes: bool = True,
+                lookback_s: float = 0) -> str:
     """Collect everything that happened in the session window as plain text.
 
     Items are grouped by provenance (what you did / what was on screen /
@@ -272,7 +275,8 @@ def build_brief(conn: sqlite3.Connection, s: Session, notes: bool = True) -> str
     prompts = []
     for text, project in conn.execute(
         "SELECT content_preview, project_path FROM claude_events "
-        "WHERE message_type = 'user' AND timestamp BETWEEN ? AND ? ORDER BY timestamp", w,
+        "WHERE message_type = 'user' AND timestamp BETWEEN ? AND ? ORDER BY timestamp",
+        (w[0] - lookback_s, w[1]),
     ):
         text = _clean_prompt(text)
         if text:
@@ -280,7 +284,10 @@ def build_brief(conn: sqlite3.Connection, s: Session, notes: bool = True) -> str
             prompts.append(f"  [{proj}] {_shorten(text, 220)}")
     if prompts:
         did.append("Asked Claude Code:")
-        did.extend(prompts[:8])
+        did.extend(prompts[-8:])
+    agent_calls = conn.execute(
+        "SELECT COUNT(*) FROM claude_events WHERE message_type LIKE 'tool_use:%' "
+        "AND timestamp BETWEEN ? AND ?", w).fetchone()[0]
 
     cmds = [c for (c,) in conn.execute(
         "SELECT command FROM shell_events WHERE timestamp BETWEEN ? AND ? ORDER BY timestamp", w)
@@ -293,7 +300,9 @@ def build_brief(conn: sqlite3.Connection, s: Session, notes: bool = True) -> str
             "SELECT file_path FROM file_events WHERE timestamp BETWEEN ? AND ?", w)
     )
     if files:
-        did.append("Saved/changed files: " + ", ".join(f for f, _ in files.most_common(8)))
+        who = ("Files changed (Claude Code was working, so mostly by it, at your request): "
+               if agent_calls else "Saved/changed files: ")
+        did.append(who + ", ".join(f for f, _ in files.most_common(8)))
 
     sent, received = [], []
     for contact, chat, me, text in conn.execute(
@@ -493,17 +502,29 @@ class Block:
     sessions: list[Session]
 
 
-def blocks(sessions: list[Session]) -> list[Block]:
+def blocks(sessions: list[Session], absorb_s: float = 0) -> list[Block]:
     """Merge consecutive sessions with the same project (unlabelled or
-    project-less sessions stand alone)."""
+    project-less sessions stand alone). With `absorb_s`, a project you left
+    for less than that much activity and came back to stays one block; the
+    detour keeps its own block."""
     out: list[Block] = []
     for s in sessions:
-        prev = out[-1] if out else None
-        if prev and s.project and prev.project.lower() == s.project.lower():
-            prev.end, prev.active_s = s.end, prev.active_s + s.active_s
-            prev.sessions.append(s)
-        else:
+        key = s.project.lower()
+        target = None
+        if key:
+            detour = 0.0
+            for prev in reversed(out):
+                if prev.project.lower() == key:
+                    target = prev
+                    break
+                detour += prev.active_s
+                if detour >= absorb_s:
+                    break
+        if target is None:
             out.append(Block(s.project, s.start, s.end, s.active_s, [s]))
+        else:
+            target.end, target.active_s = s.end, target.active_s + s.active_s
+            target.sessions.append(s)
     return out
 
 

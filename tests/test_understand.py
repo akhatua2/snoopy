@@ -1,15 +1,17 @@
-"""Screen understanding: notes from frame runs, session labels, cost."""
+"""Screen understanding: notes from frame runs, session labels, the Today timeline, cost."""
 
 from __future__ import annotations
 
 import datetime as dt
+import json
+import re
 import sqlite3
 
 import pytest
 
 from snoopy import journal
 from snoopy.db import Database
-from snoopy.understand import notes, worker
+from snoopy.understand import day, notes, worker
 from snoopy.understand.provider import ModelError, OpenAIProvider, Usage, cost
 
 T0 = dt.datetime(2026, 12, 1, 9, 0).timestamp()
@@ -27,10 +29,26 @@ class FakeModel:
         self.calls.append((schema_name, len(images)))
         if self.fail:
             raise ModelError("HTTP 401: bad key")
+        if schema_name == "day_rows":
+            listing = prompt[prompt.index("Threads:\n"):]
+            n = len(re.findall(r"^\d+\. ", listing, re.M))
+            if "R1." in prompt:  # add everything new to the first row
+                return {"rows": [{"row": "R1", "headline": "Worked on more",
+                                  "threads": list(range(1, n + 1)), "merge": []}]}
+            return {"rows": [{"row": "new", "headline": "Worked on it",
+                              "threads": list(range(1, n + 1)), "merge": []}]}
         if schema_name == "screen_note":
             return {"did": f"note {len(self.calls)}", "entities": ["snoopy"], "kind": "coding"}
         return {"title": f"label {len(self.calls)}", "summary": "s", "category": "coding",
                 "project": "Snoopy", "outcome": "fixed it"}
+
+
+@pytest.fixture(autouse=True)
+def people(tmp_path, monkeypatch):
+    """Never read the real people.json."""
+    path = tmp_path / "people.json"
+    path.write_text('{"Sourabh Daroji": "Sourabh", "sid_x": "Sid", "ano_y": "Ano"}')
+    monkeypatch.setattr(day, "_people_path", lambda: path)
 
 
 @pytest.fixture
@@ -164,11 +182,11 @@ class TestSessions:
         model = FakeModel()
         u = worker.Understander(conn, model)
         now = T0 + 2100
-        assert u.step(now)["labels"] == 2
+        assert u.step(now)["labels"] == 3                # 2 sessions + the day's rows
         assert u.step(now + 90)["labels"] == 0           # cached / too soon
         window(conn, now, "Code", 120, title="more")     # the open one grows
         assert u.step(now + 300)["labels"] == 0          # under SESSION_RELABEL_S
-        assert u.step(now + 600)["labels"] == 1
+        assert u.step(now + 600)["labels"] == 2          # its label, then the rows
         rows = conn.execute("SELECT start_ts, outcome FROM activity_sessions "
                             "ORDER BY start_ts").fetchall()
         assert rows == [(T0, "fixed it"), (T0 + 1800, "fixed it")]  # replaced, not added
@@ -179,9 +197,9 @@ class TestSessions:
         model = FakeModel()
         u = worker.Understander(conn, model, load_image=load)
         u.step(T0 + 1000)                                # session closed, run not ready
-        assert model.calls == []
+        assert [c[0] for c in model.calls] == ["day_rows"]   # rows don't wait for notes
         u.step(T0 + 1100)                                # run waited 600 s: note, then label
-        assert [c[0] for c in model.calls] == ["screen_note", "session_label"]
+        assert [c[0] for c in model.calls] == ["day_rows", "screen_note", "session_label"]
 
     def test_failure_backs_off(self, conn):
         window(conn, T0, "Code", 600)
@@ -202,6 +220,114 @@ class TestSessions:
         b = journal.blocks([s(0, "Snoopy"), s(700, "snoopy"), s(1400, "HumanLM"), s(2100, "")])
         assert [(x.project, len(x.sessions), x.active_s) for x in b] == [
             ("Snoopy", 2, 1200), ("HumanLM", 1, 600), ("", 1, 600)]
+
+
+# ── the Today timeline ──────────────────────────────────────────────────
+
+def sent(conn, ts, contact, text="hi"):
+    conn.execute("INSERT INTO message_events (timestamp, contact, is_from_me, content_preview, "
+                 "service, chat_name) VALUES (?, ?, 1, ?, 'iMessage', ?)",
+                 (ts, contact, text, contact))
+
+
+def keys(conn, end):
+    return [(t.key, round(t.active_s)) for t in day.build_threads(conn, T0 - 3600, end)]
+
+
+class TestDay:
+    def test_same_person_hours_apart_is_one_thread_two_people_are_two(self, conn):
+        window(conn, T0, "Messages", 120, title="Sourabh Daroji")
+        window(conn, T0 + 120, "Messages", 120, title="Rahul Vasanth")
+        window(conn, T0 + 4 * 3600, "Messages", 120, title="Sourabh Daroji")
+        assert keys(conn, T0 + 5 * 3600) == [("chat:Sourabh", 240), ("chat:Rahul Vasanth", 120)]
+
+    def test_a_short_search_mid_chat_joins_the_chat_an_interruption_does_not(self, conn):
+        window(conn, T0, "Messages", 120, title="Sourabh Daroji")
+        window(conn, T0 + 120, "Google Chrome", 60, title="dunesday - Google Search")
+        window(conn, T0 + 180, "Slack", 60, title="Daniel Fried (DM) - LTI - Slack")
+        window(conn, T0 + 240, "Messages", 120, title="Sourabh Daroji")
+        threads = day.build_threads(conn, T0 - 60, T0 + 400)
+        assert [t.key for t in threads] == ["chat:Sourabh", "chat:Daniel Fried"]
+        assert "side trip: dunesday - Google Search (1 min)" in threads[0].evidence
+
+    def test_a_long_side_trip_is_its_own_thread(self, conn):
+        window(conn, T0, "Messages", 120, title="Sourabh Daroji")
+        window(conn, T0 + 120, "Google Chrome", 400, title="A paper")
+        window(conn, T0 + 520, "Messages", 120, title="Sourabh Daroji")
+        assert keys(conn, T0 + 700) == [("chat:Sourabh", 240), ("web:A paper", 400)]
+
+    def test_texting_from_the_phone_counts(self, conn):
+        sent(conn, T0 + 3600, "Sourabh Daroji")
+        sent(conn, T0 + 3660, "Sourabh Daroji")
+        sent(conn, T0 + 3700, "48073(smsft)")                 # automated: ignored
+        (t,) = day.build_threads(conn, T0, T0 + 7200)
+        assert (t.key, t.sent) == ("chat:Sourabh", 2)
+        assert t.minutes[10] == 1.0                           # a faint dash for 10 am
+
+    def test_instagram_chat_is_named_by_everyone_in_it(self, conn):
+        page = json.dumps([{"text": "Conversation information"},
+                           {"text": "Open the profile page of ano_y"},
+                           {"text": "Open the profile page of sid_x"}, {"text": "lol same"}])
+        conn.execute("INSERT INTO page_content_events (timestamp, url, domain, title, content) "
+                     "VALUES (?, 'https://www.instagram.com/direct/t/123/', 'www.instagram.com', "
+                     "'Instagram • Messages', ?)", (T0 + 10, page))
+        window(conn, T0, "Google Chrome", 120, title="Instagram • Messages")
+        (t,) = day.build_threads(conn, T0 - 60, T0 + 200)
+        assert (t.key, dict(t.apps).keys()) == ("chat:Ano and Sid", {"Instagram"})
+        assert "in the chat: lol same" in t.evidence
+
+    def test_rows_are_written_once_and_read_live(self, conn):
+        window(conn, T0, "Messages", 120, title="Sourabh Daroji")
+        model = FakeModel()
+        assert day.label_rows(conn, model, T0 - 3600, T0 + 200) == 1
+        assert day.label_rows(conn, model, T0 - 3600, T0 + 200) == 0       # unchanged
+        window(conn, T0 + 300, "Messages", 60, title="Sourabh Daroji")
+        assert day.label_rows(conn, model, T0 - 3600, T0 + 400) == 0       # too soon, no new thread
+        window(conn, T0 + 400, "Slack", 60, title="Daniel Fried (DM) - LTI - Slack")
+        assert day.label_rows(conn, model, T0 - 3600, T0 + 500) == 1       # a new thread
+        (row,) = day.today_rows(conn, T0 + 500)
+        assert row.headline == "Worked on more" and row.apps == ["Messages", "Slack"]
+        assert row.minutes[9] == pytest.approx(4.0)
+
+    def test_settled_rows_are_frozen_and_left_out_threads_stay_out(self, conn):
+        window(conn, T0, "Messages", 120, title="Sourabh Daroji")
+        window(conn, T0 + 120, "Mail", 60, title="Inbox")
+
+        class Picky(FakeModel):
+            def json(self, prompt, schema, schema_name, images=()):
+                self.calls.append(prompt)
+                if "R1." not in prompt:      # first pass: Sourabh only, Mail left out
+                    return {"rows": [{"row": "new", "headline": "Texted Sourabh about x",
+                                      "threads": [1], "merge": []}]}
+                return {"rows": [{"row": "R1", "headline": "Reworded!", "threads": [], "merge": []},
+                                 {"row": "new", "headline": "Read the doc", "threads": [1],
+                                  "merge": []}]}
+
+        model = Picky()
+        day.label_rows(conn, model, T0 - 3600, T0 + 200)
+        window(conn, T0 + 4000, "Google Chrome", 400, title="The doc")
+        assert day.label_rows(conn, model, T0 - 3600, T0 + 4500) == 1   # a new thread
+        prompt = model.calls[-1]
+        assert "R1. Texted Sourabh about x  (settled)" in prompt
+        assert "Inbox" not in prompt.split("Threads:")[-1]              # left out, unchanged
+        heads = [r.headline for r in day.today_rows(conn, T0 + 4500)]
+        assert heads == ["Texted Sourabh about x", "Read the doc"]   # rewording refused
+
+    def test_rows_can_be_merged(self, conn):
+        window(conn, T0, "Messages", 120, title="Sourabh Daroji")
+        window(conn, T0 + 3000, "Messages", 120, title="Rahul Vasanth")
+        model = FakeModel()
+        model.json = lambda *a, **k: {"rows": [
+            {"row": "new", "headline": "A", "threads": [1], "merge": []},
+            {"row": "new", "headline": "B", "threads": [2], "merge": []}]}
+        day.label_rows(conn, model, T0 - 3600, T0 + 3200)
+        window(conn, T0 + 3300, "Messages", 60, title="Rahul Vasanth")
+        model.json = lambda *a, **k: {"rows": [
+            {"row": "R2", "headline": "Texted Sourabh and Rahul", "threads": [], "merge": ["R1"]}]}
+        day.label_rows(conn, model, T0 - 3600, T0 + 3300 + day.ROWS_RELABEL_S)
+        (row,) = day.today_rows(conn, T0 + 3300 + day.ROWS_RELABEL_S)
+        assert (row.headline, sorted(row.threads)) == ("Texted Sourabh and Rahul",
+                                                       ["chat:Rahul Vasanth", "chat:Sourabh"])
 
 
 # ── cost ────────────────────────────────────────────────────────────────
