@@ -25,7 +25,9 @@ def test_reply_counts_and_stray_times_are_not_part_of_the_message():
     assert clean_slack_text("ok\n3 replies\nView thread") == "ok"
 
 
-def test_the_same_message_in_two_snapshots_has_one_key():
+def test_the_same_message_in_two_snapshots_has_one_key(monkeypatch):
+    from snoopy import config
+    monkeypatch.setattr(config, "USER_NAMES", {"Arpan"})  # not this Mac's account name
     snap = {"workspace": "LTI", "channel_name": "! Daniel Fried (DM)",
             "messages": [{"sender": "Arpan", "text": "hi", "timestamp": "Today at 1:18:42 PM"}]}
     later = dict(snap, channel_name="Daniel Fried (DM)")

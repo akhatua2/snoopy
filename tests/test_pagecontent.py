@@ -4,6 +4,7 @@ import json
 import subprocess
 from unittest.mock import MagicMock, patch
 
+from snoopy.collectors import pagecontent
 from snoopy.collectors.pagecontent import (
     PageContentCollector,
     _chrome_is_frontmost,
@@ -18,6 +19,8 @@ def _make_collector():
     c = PageContentCollector(buf, db)
     c.setup()
     c._private = MagicMock(is_private=lambda win: False)  # a normal window
+    # Chrome needn't be running here: skip the front-window lookup.
+    c._fetch = lambda: pagecontent._fetch_page_content()
     return c, buf
 
 
