@@ -382,11 +382,15 @@ class _RowButton(AppKit.NSButton):
         self.setWantsLayer_(True)
         self.layer().setCornerRadius_(6.0)
         w, h = frame[1]
-        left = _label(title, 13)
+        # Same voice as the timeline: rounded, a size down, soft white.
+        left = _label(title, 12.5)
+        left.setFont_(_font(12.5))
+        left.setTextColor_(AppKit.NSColor.labelColor().colorWithAlphaComponent_(0.78))
         left.setFrame_(((8, (h - 17) / 2), (w - 70, 17)))
         self.addSubview_(left)
         if detail:
-            right = _label(detail, 12, secondary=True)
+            right = _label(detail, 11.5)
+            right.setTextColor_(AppKit.NSColor.tertiaryLabelColor())
             right.setAlignment_(AppKit.NSTextAlignmentRight)
             right.setFrame_(((w - 68, (h - 16) / 2), (60, 16)))
             self.addSubview_(right)
@@ -800,13 +804,13 @@ class StatusBarController(NSObject):
         v.addSubview_(self._sep)
 
         journal = _RowButton.alloc().initWithFrame_title_detail_(
-            ((_PAD, 0), (rw, 24)), "Open journal", ""
+            ((_PAD, 0), (rw + 12, 24)), "Open journal", ""
         )
         journal.setTarget_(self)
         journal.setAction_("onOpenJournal:")
         v.addSubview_(journal)
         quit_row = _RowButton.alloc().initWithFrame_title_detail_(
-            ((_PAD, 0), (rw, 24)), "Quit Snoopy", "⌘Q"
+            ((_PAD, 0), (rw + 12, 24)), "Quit Snoopy", "⌘Q"
         )
         quit_row.setTarget_(self)
         quit_row.setAction_("onQuit:")
@@ -843,8 +847,9 @@ class StatusBarController(NSObject):
             self._empty.setFrame_(((_PAD + 2, y), (rw, 16)))
         y += h + 8
         self._sep.setFrame_(((_PAD, y), (rw, 1)))
-        self._journal_row.setFrameOrigin_((_PAD, y + 8))
-        self._quit_row.setFrameOrigin_((_PAD, y + 34))
+        # Their text (8 pt in) lines up with "Today"; the hover pill overhangs.
+        self._journal_row.setFrameOrigin_((_PAD - 6, y + 8))
+        self._quit_row.setFrameOrigin_((_PAD - 6, y + 34))
         self._panel_h = y + 34 + 24 + 8
         for view in (self._panel_bg, self._content, self._glow):
             view.setFrameSize_((_W, self._panel_h))
