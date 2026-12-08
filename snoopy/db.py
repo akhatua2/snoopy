@@ -22,7 +22,7 @@ log = logging.getLogger(__name__)
 SCHEMA_VERSION = 1
 
 _VALID_TABLES = frozenset({
-    "window_events", "idle_events", "media_events", "browser_events",
+    "window_events", "browser_events",
     "search_events", "download_events", "bookmark_events",
     "shell_events", "wifi_events",
     "clipboard_events",
@@ -61,25 +61,6 @@ CREATE TABLE IF NOT EXISTS window_events (
     active_s REAL
 );
 CREATE INDEX IF NOT EXISTS idx_window_ts ON window_events(timestamp);
-
-CREATE TABLE IF NOT EXISTS idle_events (
-    id INTEGER PRIMARY KEY,
-    timestamp REAL NOT NULL,
-    idle_seconds REAL,
-    is_idle INTEGER
-);
-CREATE INDEX IF NOT EXISTS idx_idle_ts ON idle_events(timestamp);
-
-CREATE TABLE IF NOT EXISTS media_events (
-    id INTEGER PRIMARY KEY,
-    timestamp REAL NOT NULL,
-    title TEXT,
-    artist TEXT,
-    album TEXT,
-    app_source TEXT,
-    is_playing INTEGER
-);
-CREATE INDEX IF NOT EXISTS idx_media_ts ON media_events(timestamp);
 
 CREATE TABLE IF NOT EXISTS browser_events (
     id INTEGER PRIMARY KEY,
@@ -561,6 +542,14 @@ class Database:
     @staticmethod
     def _migrate(conn: sqlite3.Connection) -> None:
         """Add columns that may be missing from older databases."""
+        # Nothing ever wrote these; idle time is in window_events, playback in
+        # playing_events. Dropped only while empty.
+        for t in ("idle_events", "media_events"):
+            try:
+                if conn.execute(f"SELECT 1 FROM {t} LIMIT 1").fetchone() is None:
+                    conn.execute(f"DROP TABLE {t}")
+            except sqlite3.OperationalError:
+                pass
         cur = conn.execute("PRAGMA table_info(location_events)")
         existing = {row[1] for row in cur.fetchall()}
         for col in ("address TEXT", "locality TEXT", "admin_area TEXT", "country TEXT"):

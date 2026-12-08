@@ -88,7 +88,25 @@ CHECKS: tuple[Check, ...] = (
     Check("network", "network_events", None, 6),
     Check("calendar", "calendar_events", None, 48,
           ts_sql="SELECT MAX(last_seen) FROM calendar_events"),
+    # These record all day while the Mac is in use; a long silence with the
+    # daemon running means the collector stopped.
+    Check("battery", "battery_events", None, 6),
+    Check("location", "location_events", None, 12, "needs Location Services"),
+    Check("dock", "dock_events", None, 12, "needs Accessibility"),
+    Check("apps", "app_events", None, 24),
+    Check("files", "file_events", None, 24),
+    Check("system", "system_events", None, 72),
 )
+
+
+def stale_names(conn: sqlite3.Connection) -> set[str]:
+    """Checks the daemon last logged as stale and not since recovered."""
+    stale: set[str] = set()
+    for kind, name in conn.execute(
+            "SELECT event_type, details FROM daemon_health WHERE event_type IN"
+            " ('collector_stale', 'collector_recovered') ORDER BY timestamp, id"):
+        (stale.add if kind == "collector_stale" else stale.discard)(name)
+    return stale
 
 
 @dataclass

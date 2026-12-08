@@ -37,12 +37,12 @@ class TestEventBuffer:
 
     def test_push_many(self, buf, db):
         events = [
-            Event("idle_events", ["timestamp", "idle_seconds", "is_idle"], (time.time(), i, 0))
+            Event("system_events", ["timestamp", "event_type", "details"], (time.time(), "wake", str(i)))
             for i in range(10)
         ]
         buf.push_many(events)
         buf.flush()
-        assert db.count("idle_events") == 10
+        assert db.count("system_events") == 10
 
     def test_auto_flush_on_max_size(self, db):
         """Buffer auto-flushes when BUFFER_MAX_SIZE is exceeded."""

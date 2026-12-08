@@ -23,6 +23,7 @@ SETTINGS_URLS = {
     "Screen Recording": _PANE + "ScreenCapture",
     "Location Services": _PANE + "LocationServices",
     "Calendars": _PANE + "Calendars",
+    "Reminders": _PANE + "Reminders",
 }
 
 _seen = threading.local()

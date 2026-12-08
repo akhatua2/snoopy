@@ -55,11 +55,11 @@ class TestBatchInsert:
 
     def test_insert_one(self, db):
         db.insert_one(
-            "idle_events",
-            ["timestamp", "idle_seconds", "is_idle"],
-            (time.time(), 5.0, 0),
+            "system_events",
+            ["timestamp", "event_type", "details"],
+            (time.time(), "wake", ""),
         )
-        assert db.count("idle_events") == 1
+        assert db.count("system_events") == 1
 
     def test_invalid_table_raises(self, db):
         with pytest.raises(ValueError, match="unknown table"):
@@ -114,7 +114,7 @@ class TestAllTablesExist:
     """Verify every expected table was created."""
 
     TABLES = [
-        "window_events", "idle_events", "media_events", "browser_events",
+        "window_events", "browser_events",
         "shell_events", "wifi_events", "clipboard_events", "file_events",
         "claude_events", "network_events", "location_events",
         "notification_events", "audio_events", "message_events",

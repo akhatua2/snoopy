@@ -271,7 +271,7 @@ def day_title(day_offset: int, now: float | None = None) -> tuple[str, str]:
 def gather_stats(db_path: Path, now: float | None = None, counts: bool = True) -> Stats:
     """Read the panel's numbers from the DB (read-only; safe while the daemon writes)."""
     from snoopy.collectors._sqlite_ro import connect_readonly
-    from snoopy.health import missing_helpers, run_statuses
+    from snoopy.health import missing_helpers, run_statuses, stale_names
 
     now = time.time() if now is None else now
     stats = Stats()
@@ -289,13 +289,16 @@ def gather_stats(db_path: Path, now: float | None = None, counts: bool = True) -
         if statuses:
             stats.collectors_total = len(statuses)
             stats.collectors_ok = sum(s.status == "ok" for s in statuses)
-        problems = [s.name for s in statuses if s.status != "ok"]
+        failing = [(s.name, s.error) for s in statuses if s.status != "ok"]
+        # Running without errors but recording nothing (the daemon's hourly
+        # check) is not recording too.
+        failing += [(n, "") for n in sorted(stale_names(conn))
+                    if n.split(" ")[0] not in {f for f, _ in failing}]
+        problems = [n for n, _ in failing]
         helpers = missing_helpers()
         problems += [f"helper:{h}" for h in helpers]
         stats.problems = tuple(problems)
-        stats.issue = describe_issue(
-            [(s.name, s.error) for s in statuses if s.status != "ok"], helpers,
-        )
+        stats.issue = describe_issue(failing, helpers)
         if stats.issue is None:
             from snoopy.understand import slices
 

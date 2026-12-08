@@ -7,15 +7,45 @@ events for new, completed, and modified reminders.
 
 import json
 import logging
+import sqlite3
 import subprocess
 import tempfile
 import time
+from pathlib import Path
 
 import snoopy.config as config
 from snoopy.buffer import Event
+from snoopy.collectors import permissions
 from snoopy.collectors.base import BaseCollector
 
 log = logging.getLogger(__name__)
+
+
+_STORES = Path("~/Library/Group Containers/group.com.apple.reminders/Container_v1/Stores"
+               ).expanduser()
+
+
+def stored_count(stores: Path = _STORES) -> int:
+    """How many reminders the Reminders app keeps on this Mac, from its own
+    databases (Full Disk Access), or 0 when they can't be read."""
+    n = 0
+    for db in stores.glob("Data-*.sqlite"):
+        try:
+            with sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2) as c:
+                n += c.execute("SELECT count(*) FROM ZREMCDREMINDER"
+                               " WHERE ZMARKEDFORDELETION = 0").fetchone()[0]
+        except sqlite3.Error:
+            continue
+    return n
+
+
+def fetch(helper_app: str) -> list[dict]:
+    """The reminders, through the helper. macOS refusing the helper looks
+    like an empty list, so an empty list while the Reminders app has some
+    is noted as access refused, for the panel to show."""
+    got = _fetch_reminders(helper_app)
+    permissions.note("Reminders", "Snoopy", bool(got) or stored_count() == 0)
+    return got
 
 
 def _fetch_reminders(helper_app: str) -> list[dict]:
@@ -59,7 +89,7 @@ class RemindersCollector(BaseCollector):
         self._initialized = bool(self._known)
 
     def collect(self) -> None:
-        reminders = _fetch_reminders(self._helper_app)
+        reminders = fetch(self._helper_app)
         if not reminders:
             return
 
