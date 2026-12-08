@@ -100,14 +100,14 @@ def _trigger_permissions() -> None:
     except Exception:
         print("  [!] Accessibility: could not trigger — grant manually in System Settings")
 
-    # Location Services — run CoreLocationCLI once to trigger its prompt
-    cli = shutil.which("CoreLocationCLI")
-    if cli:
-        try:
-            subprocess.run([cli, "-once"], capture_output=True, timeout=10)
-            print("  [+] Location Services: prompt triggered")
-        except (subprocess.TimeoutExpired, OSError):
-            print("  [!] Location Services: could not trigger — grant manually in System Settings")
+    # Location Services — run Snoopy's location helper once to trigger its prompt
+    import snoopy.config as config
+    try:
+        subprocess.run(["open", "-g", "-a", str(config.LOCATION_HELPER)],
+                       capture_output=True, timeout=10)
+        print("  [+] Location Services: prompt triggered")
+    except (subprocess.TimeoutExpired, OSError):
+        print("  [!] Location Services: could not trigger — grant manually in System Settings")
 
     # Full Disk Access — attempt to read a protected file
     safari_hist = Path.home() / "Library/Safari/History.db"
@@ -137,19 +137,6 @@ def _check_shell_history() -> None:
         print("        setopt INC_APPEND_HISTORY")
 
 
-def _check_optional_deps() -> None:
-    if shutil.which("CoreLocationCLI"):
-        print("  [+] CoreLocationCLI found")
-    else:
-        print("  [!] CoreLocationCLI not found — install with: brew install corelocationcli")
-
-    if shutil.which("nowplaying-cli"):
-        print("  [+] nowplaying-cli found")
-    else:
-        print("  [!] nowplaying-cli not found — media tracking will be limited")
-        print("      Install with: brew install nowplaying-cli")
-
-
 # ── Subcommands ──────────────────────────────────────────────────────────
 
 
@@ -160,7 +147,6 @@ def cmd_install(args: argparse.Namespace) -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     print(f"  [+] Data directory: {DATA_DIR}")
 
-    _check_optional_deps()
     _check_shell_history()
     print()
 

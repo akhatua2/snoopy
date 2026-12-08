@@ -1,6 +1,7 @@
 """Central configuration for snoopy daemon."""
 
 import os
+import tempfile
 from pathlib import Path
 
 # ── Paths ──────────────────────────────────────────────────────────────
@@ -38,7 +39,6 @@ WINDOW_SLEEP_GAP_S = 30   # a longer gap between polls means the Mac slept
 WINDOW_EXCLUDED_APPS = frozenset({"loginwindow", "ScreenSaverEngine"})
 BROWSER_INTERVAL = 30
 SHELL_INTERVAL = 10
-MEDIA_INTERVAL = 5
 WIFI_INTERVAL = 30
 CLIPBOARD_INTERVAL = 2
 CLAUDE_INTERVAL = 15
@@ -52,6 +52,9 @@ SYSTEM_INTERVAL = 5     # sleep/wake detection + lock state polling
 APPLIFECYCLE_INTERVAL = 10  # poll running apps for launches/quits
 CALENDAR_INTERVAL = 1800    # 30 minutes
 CALENDAR_HELPER = Path(__file__).resolve().parent.parent / "helpers" / "CalendarHelper.app"
+LOCATION_HELPER = Path(__file__).resolve().parent.parent / "helpers" / "LocationHelper.app"
+# Where the location helper writes its latest answer (the setup checklist reads it).
+LOCATION_OUT = Path(tempfile.gettempdir()) / "snoopy_location.json"
 OURA_INTERVAL = 86400       # once per day
 OURA_PAT = os.environ.get("OURA_PAT", "")
 USER_NAMES = frozenset(

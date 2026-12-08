@@ -1,70 +1,81 @@
-"""Location collector — uses CoreLocationCLI to get lat/lng + address.
+"""Location collector — one fix and its address every few minutes.
 
-CoreLocationCLI is a proper .app bundle so macOS grants it location
-permission via the standard system dialog.  We shell out to it rather
-than using CLLocationManager directly, which requires an NSRunLoop and
-an app bundle with NSLocationUsageDescription.
+macOS only grants location to an app bundle that says why it wants it, so
+the fix comes from Snoopy's own LocationHelper.app (helpers/), launched with
+`open` the way CalendarHelper is. It writes one JSON object to a file and
+quits. A refused permission is reported so the panel can say so.
 """
 
+import json
 import logging
-import shutil
+import os
 import subprocess
 import time
 
+import snoopy.config as config
 from snoopy.buffer import Event
+from snoopy.collectors import permissions
 from snoopy.collectors.base import BaseCollector
-from snoopy.config import LOCATION_INTERVAL
 
 log = logging.getLogger(__name__)
 
-_CLI = shutil.which("CoreLocationCLI")
-_SEP = "||"
-_FORMAT = _SEP.join([
-    "%latitude", "%longitude", "%altitude", "%h_accuracy",
-    "%address", "%locality", "%administrativeArea", "%country",
-])
+_WAIT_S = 70  # the helper gives up after 60 s (time for the first-run prompt)
+
+
+def _mtime(path: str) -> float:
+    try:
+        return os.stat(path).st_mtime
+    except OSError:
+        return 0.0
+
+
+def _fetch(helper_app: str, out_path: str) -> dict | None:
+    """Run the helper once; its JSON result, or None if it didn't answer.
+    The last answer stays in place (the setup checklist reads it), so wait
+    for a newer one rather than for the file to appear."""
+    before = _mtime(out_path)
+    try:
+        result = subprocess.run(["open", "-g", "-a", helper_app, "--args", out_path],
+                                capture_output=True, text=True, timeout=15)
+    except (subprocess.TimeoutExpired, OSError) as e:
+        log.debug("location helper launch failed: %s", e)
+        return None
+    if result.returncode != 0:
+        log.debug("location helper launch failed: %s", result.stderr.strip())
+        return None
+    deadline = time.monotonic() + _WAIT_S
+    while time.monotonic() < deadline:
+        if _mtime(out_path) > before:  # written whole, then renamed into place
+            try:
+                with open(out_path) as f:
+                    return json.load(f)
+            except (OSError, json.JSONDecodeError):
+                return None
+        time.sleep(0.5)
+    return None
 
 
 class LocationCollector(BaseCollector):
     name = "location"
-    interval = LOCATION_INTERVAL
+    interval = config.LOCATION_INTERVAL
 
     def setup(self) -> None:
-        if not _CLI:
-            log.warning("CoreLocationCLI not found — install with: "
-                        "brew install corelocationcli")
+        self._helper = str(config.LOCATION_HELPER)
+        self._out = str(config.LOCATION_OUT)
 
     def collect(self) -> None:
-        if not _CLI:
+        fix = _fetch(self._helper, self._out)
+        if fix is None:
             return
-
+        status = fix.get("status")
+        permissions.note("Location Services", "Snoopy Location", status != "denied")
+        if status != "ok":
+            return
         try:
-            result = subprocess.run(
-                [_CLI, "-once", "--format", _FORMAT],
-                capture_output=True, text=True, timeout=15,
-            )
-        except (subprocess.TimeoutExpired, OSError) as e:
-            log.debug("CoreLocationCLI failed: %s", e)
+            lat, lng = float(fix["latitude"]), float(fix["longitude"])
+            alt, acc = float(fix.get("altitude", 0)), float(fix.get("accuracy", 0))
+        except (KeyError, TypeError, ValueError):
             return
-
-        if result.returncode != 0 or not result.stdout.strip():
-            return
-
-        line = result.stdout.strip().replace("\n", ", ")
-        parts = line.split(_SEP)
-        if len(parts) < 8:
-            return
-
-        try:
-            lat, lng = float(parts[0]), float(parts[1])
-            alt, acc = float(parts[2]), float(parts[3])
-        except ValueError:
-            return
-
-        address = parts[4].strip() or None
-        locality = parts[5].strip() or None
-        admin_area = parts[6].strip() or None
-        country = parts[7].strip() or None
 
         self.buffer.push(Event(
             table="location_events",
@@ -72,6 +83,7 @@ class LocationCollector(BaseCollector):
                      "altitude_m", "address", "locality", "admin_area",
                      "country", "source"],
             values=(time.time(), lat, lng, acc, alt,
-                    address, locality, admin_area, country,
-                    "corelocationcli"),
+                    fix.get("address") or None, fix.get("locality") or None,
+                    fix.get("admin_area") or None, fix.get("country") or None,
+                    "snoopy"),
         ))

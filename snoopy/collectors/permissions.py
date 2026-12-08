@@ -21,6 +21,8 @@ SETTINGS_URLS = {
     "Accessibility": _PANE + "Accessibility",
     "Automation": _PANE + "Automation",
     "Screen Recording": _PANE + "ScreenCapture",
+    "Location Services": _PANE + "LocationServices",
+    "Calendars": _PANE + "Calendars",
 }
 
 _seen = threading.local()

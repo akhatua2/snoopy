@@ -44,14 +44,6 @@ if ! "$PYTHON" -c "import snoopy.daemon" 2>/dev/null; then
 fi
 ok "snoopy package importable"
 
-# nowplaying-cli (optional but recommended)
-if command -v nowplaying-cli &>/dev/null; then
-    ok "nowplaying-cli found"
-else
-    warn "nowplaying-cli not found — media tracking will be limited"
-    warn "  Install with: brew install nowplaying-cli"
-fi
-
 echo ""
 
 # ── Shell history check ──────────────────────────────────────────────
