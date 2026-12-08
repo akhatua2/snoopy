@@ -24,13 +24,15 @@ from AppKit import NSWorkspace
 
 import snoopy.config as config
 from snoopy.buffer import Event
-from snoopy.collectors import permissions
+from snoopy.collectors import chats, permissions
 from snoopy.collectors.base import BaseCollector
+from snoopy.redact import redact_values
 
 log = logging.getLogger(__name__)
 
 _WHATSAPP_BUNDLE = "net.whatsapp.WhatsApp"
 _REFETCH_S = 10
+_BACKFILL_KEY = "whatsapp_chat_messages_v1"
 
 
 def _whatsapp_is_frontmost() -> bool:
@@ -71,6 +73,25 @@ class WhatsAppCollector(BaseCollector):
         self._was_frontmost: bool = False
         self._last_fetch_ts: float = 0
         self._last_chat: str = ""
+        if not self.db.exists("SELECT 1 FROM schema_meta WHERE key = ?", (_BACKFILL_KEY,)):
+            self._backfill()
+
+    def _backfill(self) -> None:
+        """Store each message of the snapshots taken before chat_messages
+        existed, once."""
+        rows = []
+        for ts, chat, msgs in self.db.query(
+                "SELECT timestamp, chat_name, messages FROM whatsapp_events ORDER BY timestamp"):
+            try:
+                data = {"chat_name": chat, "messages": json.loads(msgs)}
+            except (TypeError, json.JSONDecodeError):
+                continue
+            rows += [redact_values(ev.values) for ev in chats.whatsapp_messages(data, ts)]
+        if rows:
+            self.db.batch_insert("chat_messages", chats.COLUMNS, rows)
+        self.db.executemany("INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)",
+                            [(_BACKFILL_KEY, str(time.time()))])
+        log.info("[whatsapp] stored %d messages from earlier snapshots", len(rows))
 
     def _emit(self, data: dict) -> None:
         messages = data.get("messages", [])
@@ -84,6 +105,8 @@ class WhatsAppCollector(BaseCollector):
             return
         self._last_snapshot_key = key
 
+        seen = time.time()
+        self.buffer.push_many(chats.whatsapp_messages(data, seen))
         self.buffer.push(Event(
             table="whatsapp_events",
             columns=[
@@ -91,7 +114,7 @@ class WhatsAppCollector(BaseCollector):
                 "messages", "chat_list",
             ],
             values=(
-                time.time(),
+                seen,
                 data.get("chat_name", ""),
                 data.get("chat_members", ""),
                 json.dumps(messages),

@@ -439,3 +439,48 @@ def test_window_query_parses_from_a_real_browser():
     raw = subprocess.run(["osascript", "-e", 'tell application id "com.google.Chrome" '
                           "to count windows"], capture_output=True, text=True)
     assert len(listing) == int(raw.stdout.strip() or 0)
+
+
+def test_an_app_that_comes_up_without_your_input_isnt_shot(monkeypatch):
+    """An agent (or a focus-stealing window) bringing an app forward while
+    you're hands-off isn't you looking at it; your video in front still is."""
+    from unittest.mock import MagicMock
+
+    from snoopy.collectors import screen
+    from snoopy.screen.privacy import Win
+
+    c = screen.ScreenCollector.__new__(screen.ScreenCollector)
+    c.buffer = MagicMock()
+    c.setup()
+    c._next_prune = float("inf")
+    monkeypatch.setattr(c._policy, "due", lambda now, idle: "check")  # every poll
+    monkeypatch.setattr(screen, "_is_screen_locked", lambda: False)
+    monkeypatch.setattr(screen, "display_asleep", lambda: False)
+    shots: list[str] = []
+    monkeypatch.setattr(c, "_shoot", lambda front, *a: shots.append(front.owner))
+    chrome = Win(1, 10, "Google Chrome", "com.google.Chrome", "Hulu", (0, 0, 800, 600), 0)
+    mail = Win(2, 20, "Mail", "com.apple.mail", "Inbox", (0, 0, 800, 600), 0)
+    clock = {"t": 1000.0, "idle": 0.5, "front": chrome}
+    monkeypatch.setattr(screen.time, "time", lambda: clock["t"])
+    monkeypatch.setattr(screen, "_input_idle_s", lambda: clock["idle"])
+    monkeypatch.setattr(c, "_windows", lambda: [clock["front"]])
+    monkeypatch.setattr(c, "_front", lambda windows: windows[0])
+
+    def poll(n=1):
+        for _ in range(n):
+            clock["t"] += 2
+            clock["idle"] += 0 if clock["idle"] < 1 else 2
+            c._collect()
+
+    poll(3)                                   # you start the video
+    assert set(shots) == {"Google Chrome"}
+    clock["idle"] = 30.0                      # hands off; video plays on
+    clock["front"] = mail                     # Mail jumps to the front by itself
+    poll(5)
+    assert "Mail" not in shots
+    clock["front"] = chrome                   # and goes away again
+    poll(2)
+    assert shots[-1] == "Google Chrome"       # the video is still yours
+    clock["front"], clock["idle"] = mail, 0.5  # you click into Mail yourself
+    poll(2)
+    assert shots[-1] == "Mail"

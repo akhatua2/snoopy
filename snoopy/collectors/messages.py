@@ -10,6 +10,7 @@ rather than the plain text column.
 """
 
 import logging
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -77,8 +78,15 @@ def _build_contact_map(root: Path = _ADDRESSBOOK_DIR) -> dict[str, str]:
     return mapping
 
 
+# Messages files texts from businesses as transactional / promotional and
+# tags their handle: "48073(smsft)" is the same sender as "48073".
+_SMS_FILTER_RE = re.compile(r"\(sms[a-z]{1,3}\)$")
+_FILTER_REPAIR_KEY = "messages_sms_filter_tag_v1"
+
+
 def _resolve_phone(handle: str, contacts: dict[str, str]) -> str:
     """Contact name for a phone number / email handle, else the handle."""
+    handle = _SMS_FILTER_RE.sub("", handle or "")
     if not contacts or not handle:
         return handle
     return contacts.get(_contact_key(handle)) or handle
@@ -96,6 +104,22 @@ class MessagesCollector(BaseCollector):
         self._permission_warned = False
         self._contacts: dict[str, str] = _build_contact_map()
         self._contacts_at = time.time()
+        if not self.db.exists("SELECT 1 FROM schema_meta WHERE key = ?", (_FILTER_REPAIR_KEY,)):
+            self._drop_filter_tags()
+
+    def _drop_filter_tags(self) -> None:
+        """Once: take the "(smsft)" tag off senders stored before it was
+        dropped, so one business isn't two chats."""
+        rows = [(_resolve_phone(contact, self._contacts), _resolve_phone(chat, self._contacts), i)
+                for i, contact, chat in self.db.query(
+                    "SELECT id, contact, chat_name FROM message_events"
+                    " WHERE contact LIKE '%(sms%)' OR chat_name LIKE '%(sms%)'")]
+        if rows:
+            self.db.executemany(
+                "UPDATE message_events SET contact = ?, chat_name = ? WHERE id = ?", rows)
+        self.db.executemany("INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)",
+                            [(_FILTER_REPAIR_KEY, str(time.time()))])
+        log.info("[messages] took the SMS filter tag off %d stored messages", len(rows))
 
     def collect(self) -> None:
         if not _MESSAGES_DB.exists():
@@ -158,6 +182,11 @@ class MessagesCollector(BaseCollector):
                     # row can't stall the watermark forever.
                     extracted = _extract_text_from_attributed_body(attr_body)
                     content = (extracted or "")[:_CONTENT_PREVIEW_LEN]
+                # The object-replacement mark (U+FFFC) stands where an image or
+                # file sits in the text; U+FFFD is what's left of a sticker or
+                # link preview the extractor couldn't read.
+                content = content.replace("\ufffc", " [attachment] ").replace("\ufffd", "")
+                content = re.sub(r"\s{2,}", " ", content).strip()
                 if not content and has_attach:
                     content = "[attachment]"
 

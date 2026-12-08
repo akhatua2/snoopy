@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 import snoopy.config as config
 from snoopy.db import Database
+from snoopy.redact import redact_values
 
 log = logging.getLogger(__name__)
 
@@ -53,7 +54,7 @@ class EventBuffer:
             key = ev.table
             if key not in by_table:
                 by_table[key] = (ev.columns, [])
-            by_table[key][1].append(ev.values)
+            by_table[key][1].append(redact_values(ev.values))
 
         count = len(self._events)
         self._events.clear()

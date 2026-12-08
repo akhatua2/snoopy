@@ -32,9 +32,13 @@ _VALID_TABLES = frozenset({
     "calendar_changes", "oura_daily", "mail_events", "note_events",
     "reminder_events", "zoom_events", "slack_events",
     "whatsapp_events", "page_content_events", "dock_events", "playing_events",
+    "chat_messages",
     "screen_frames", "screen_notes", "model_calls",
     "collector_state", "daemon_health",
 })
+
+# Tables with a unique key: a row seen again is skipped, not an error.
+_KEYED_TABLES = {"chat_messages"}
 
 _SCHEMA = """
 -- Schema version tracking
@@ -373,6 +377,24 @@ CREATE TABLE IF NOT EXISTS playing_events (
 );
 CREATE INDEX IF NOT EXISTS idx_playing_ts ON playing_events(timestamp);
 
+-- Chat messages read off the screen (Slack, WhatsApp, Instagram), each
+-- stored once: snapshots repeat everything visible, this keeps what's new.
+-- timestamp: first seen on screen; sent_at: when it was sent, where the app
+-- shows it. key: what makes it the same message in a later snapshot.
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id INTEGER PRIMARY KEY,
+    timestamp REAL NOT NULL,
+    app TEXT NOT NULL,
+    chat TEXT NOT NULL,
+    sender TEXT,
+    text TEXT,
+    sent_at REAL,
+    from_me INTEGER,
+    key TEXT NOT NULL UNIQUE
+);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_ts ON chat_messages(timestamp);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_sent ON chat_messages(sent_at);
+
 CREATE TABLE IF NOT EXISTS zoom_events (
     id INTEGER PRIMARY KEY,
     timestamp REAL NOT NULL,
@@ -621,7 +643,8 @@ class Database:
 
         placeholders = ", ".join("?" for _ in columns)
         col_names = ", ".join(columns)
-        sql = f"INSERT INTO {table} ({col_names}) VALUES ({placeholders})"
+        verb = "INSERT OR IGNORE" if table in _KEYED_TABLES else "INSERT"
+        sql = f"{verb} INTO {table} ({col_names}) VALUES ({placeholders})"
 
         conn = self._ensure_conn()
         with self._lock:

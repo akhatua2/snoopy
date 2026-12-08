@@ -109,6 +109,27 @@ _FIREFOX = frozenset({"org.mozilla.firefox", "org.mozilla.firefoxdevelopereditio
                       "org.mozilla.nightly"})
 _SAFARI = frozenset({"com.apple.Safari", "com.apple.SafariTechnologyPreview"})
 _FIREFOX_PRIVATE_RE = re.compile(r"Private Browsing\s*$")
+BROWSERS = _CHROMIUM | _FIREFOX | _SAFARI | {_ARC}
+
+
+def front_window(pid: int, bundle: str) -> Win | None:
+    """The app's frontmost normal window on screen, from macOS's window list
+    (front to back), whether or not the app is the active one."""
+    import Quartz
+
+    infos = Quartz.CGWindowListCopyWindowInfo(
+        Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements,
+        Quartz.kCGNullWindowID) or []
+    for info in infos:
+        if int(info.get("kCGWindowOwnerPID", 0)) != pid or info.get("kCGWindowLayer", 0) != 0 \
+                or info.get("kCGWindowAlpha", 1) == 0:
+            continue
+        b = info.get("kCGWindowBounds") or {}
+        return Win(int(info.get("kCGWindowNumber", 0)), pid,
+                   str(info.get("kCGWindowOwnerName") or ""), bundle,
+                   str(info.get("kCGWindowName") or ""),
+                   (b.get("X", 0), b.get("Y", 0), b.get("Width", 0), b.get("Height", 0)), 0)
+    return None
 
 # One line per window: <private?>\t<left>,<top>,<right>,<bottom>\t<title>
 # The separator is set outside the tell block: inside it, `tab` means a
@@ -211,6 +232,11 @@ class PrivateWindows:
                 if cached:
                     out.add(w.wid)
         return out
+
+    def is_private(self, win: Win | None) -> bool:
+        """Whether one window is private. No window to judge counts as
+        private: nothing is read from a browser window we can't place."""
+        return win is None or bool(self.private_ids([win]))
 
     def _remember(self, wid: int, private: bool) -> None:
         if len(self._cache) >= self._max_cache:
