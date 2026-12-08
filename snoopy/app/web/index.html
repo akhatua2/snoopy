@@ -1,0 +1,482 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Snoopy</title>
+<style>
+:root{
+  --bg:#1e1e20; --side:#29292c; --line:rgba(255,255,255,.07);
+  --t1:rgba(255,255,255,.88); --t2:rgba(255,255,255,.60); --t3:rgba(255,255,255,.38); --t4:rgba(255,255,255,.22);
+  --mint:#9FF5D0; --sky:#7CCBFF; --lilac:#C4A8FF; --pink:#FFB3DA;
+  --r:ui-rounded,-apple-system,sans-serif; --p:-apple-system,sans-serif;
+  --rail:rgba(255,255,255,.13);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--t1);font-family:var(--r);-webkit-font-smoothing:antialiased;-webkit-user-select:none;cursor:default}
+.win{display:flex;height:100%}
+.hide{display:none!important}
+
+/* sidebar */
+.side{width:220px;flex:none;background:var(--side);border-right:.5px solid rgba(0,0,0,.55);padding:50px 10px 12px;overflow:auto}
+.drag{position:fixed;top:0;left:0;right:0;height:38px;-webkit-app-region:drag}
+.ask{height:30px;border-radius:8px;background:rgba(255,255,255,.07);display:flex;align-items:center;gap:7px;padding:0 9px;color:var(--t3);margin-bottom:18px}
+.ask:focus-within{background:rgba(255,255,255,.10);box-shadow:0 0 0 2px rgba(124,203,255,.45)}
+.ask svg{width:14px;height:14px;flex:none}
+.ask input{flex:1;min-width:0;background:none;border:0;outline:0;color:var(--t1);font:13px var(--r);-webkit-user-select:text}
+.ask input::placeholder{color:var(--t3)}
+.sec{font:600 11px var(--p);color:var(--t4);padding:0 8px 5px}
+.nav{list-style:none;margin-bottom:16px}
+.nav li{height:28px;border-radius:6px;display:flex;align-items:center;padding:0 8px;font:13px var(--r);color:var(--t2)}
+.nav li em{margin-left:auto;font:12px var(--p);font-style:normal;color:var(--t4)}
+.nav li.on{background:rgba(255,255,255,.10);color:var(--t1)}
+.nav li.on em{color:var(--t3)}
+.nav li:not(.on):hover{background:rgba(255,255,255,.04)}
+
+/* main */
+.main{flex:1;display:flex;flex-direction:column;min-width:0}
+.bar{height:52px;flex:none;display:flex;align-items:center;gap:8px;padding:0 20px 0 28px;border-bottom:.5px solid var(--line)}
+.bar h2{font:600 15px var(--r);white-space:nowrap}
+.bar h2 span{font-weight:400;color:var(--t3);margin-left:6px}
+.chev{display:flex;gap:2px;margin-left:6px;color:var(--t2);font:500 16px var(--r)}
+.chev b{width:24px;height:24px;display:grid;place-items:center;border-radius:6px;font-weight:500}
+.chev b:hover{background:rgba(255,255,255,.07)}
+.chev b.off{color:var(--t4);pointer-events:none}
+.seg{margin-left:auto;display:flex;background:rgba(255,255,255,.07);border-radius:8px;padding:2px;gap:2px}
+.seg b{font:500 12.5px var(--r);color:var(--t2);padding:4px 13px;border-radius:6px}
+.seg b.on{background:rgba(255,255,255,.16);color:var(--t1);box-shadow:0 1px 2px rgba(0,0,0,.3)}
+.notice{margin:0 0 16px 70px;font:13px/1.45 var(--r);color:#F5D08A}
+.notice span{color:var(--t3);margin-left:6px}
+.body{flex:1;display:flex;min-height:0}
+.scroll{flex:1;overflow:auto;position:relative;min-width:0}
+.page{padding:22px 24px 60px 20px}
+.lede{font:15px/1.5 var(--r);color:var(--t2);margin:0 0 20px 70px;max-width:600px}
+.empty{margin:40px 0 0 70px;font:14px/1.5 var(--r);color:var(--t3)}
+
+/* the rail */
+.tl{display:grid;grid-template-columns:50px 30px 1fr 190px;position:relative}
+.tl.noside{grid-template-columns:50px 30px 1fr 0}
+.colh{font:600 11px var(--p);color:var(--t4);padding-bottom:8px}
+.n{display:contents}
+.n>.t{font:11px/20px var(--p);color:var(--t3);text-align:right;font-variant-numeric:tabular-nums;padding-top:1px}
+.n>.t.live{color:var(--mint)}
+.n>.r{position:relative}
+.n>.r:before{content:"";position:absolute;left:15px;top:0;bottom:0;width:1.5px;background:var(--rail)}
+.n.first>.r:before{top:8px}
+.n.last>.r:before{bottom:auto;height:12px}
+.n>.r i{position:absolute;left:10.25px;top:6px;width:11px;height:11px;border-radius:50%;background:var(--bg);box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.55)}
+.n>.r i.big{background:var(--t1);box-shadow:0 0 0 3px var(--bg)}
+.n>.r i.live{background:var(--mint);box-shadow:0 0 0 3px var(--bg),0 0 10px rgba(159,245,208,.8)}
+.n>.c{padding:0 20px 22px 4px;min-width:0}
+.n>.a{position:relative}
+h4{font:600 15px/1.35 var(--r);display:flex;align-items:baseline;gap:8px}
+h4 .tt{min-width:0}
+h4 small{font:400 12px var(--r);color:var(--t3);white-space:nowrap}
+h4 small.live{color:var(--mint)}
+h4 .x{margin-left:auto;color:var(--t4);font:500 13px var(--r);padding-left:8px}
+.hd{cursor:default}
+.hd:hover .x{color:var(--t2)}
+.d{font:13.5px/1.45 var(--r);color:var(--t2);margin-top:2px}
+.pills{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.pill{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px 0 3px;border-radius:12px;background:rgba(255,255,255,.06);font:12.5px var(--r);color:var(--t2)}
+.av{width:18px;height:18px;border-radius:50%;display:grid;place-items:center;font:600 9.5px var(--r);color:#1e1e20;position:relative;flex:none}
+.av img{position:absolute;right:-3px;bottom:-3px;width:10px;height:10px}
+.thumbs{display:flex;gap:7px;margin-top:9px}
+.thumbs i{position:relative;width:96px;height:60px;border-radius:7px;background:#111 center/cover;box-shadow:0 0 0 .5px rgba(255,255,255,.13),0 3px 10px rgba(0,0,0,.3)}
+.thumbs i img{position:absolute;right:-5px;bottom:-5px;width:18px;height:18px;filter:drop-shadow(0 1px 2px rgba(0,0,0,.5))}
+
+/* opened row: nested rail */
+.sub{display:grid;grid-template-columns:44px 24px 1fr;border-radius:12px;background:rgba(255,255,255,.025);box-shadow:inset 0 0 0 .5px rgba(255,255,255,.06);padding:10px 12px 2px 0;margin:12px 0 0 -12px}
+.sub .n>.t{font-size:10.5px}
+.sub .n>.r:before{left:11px}
+.sub .n>.r i{left:6.5px;top:5px;width:10px;height:10px}
+.sub .n>.c{padding-bottom:16px}
+.sub h4{font-size:13.5px}
+.sub .d{font-size:12.5px}
+.sub .thumbs i{width:84px;height:53px}
+
+/* alongside */
+.band{position:absolute;left:0;right:0;border-radius:9px;padding:9px 10px;font:12px/1.4 var(--r);color:var(--t2);overflow:hidden;
+  background:linear-gradient(180deg,rgba(196,168,255,.12),rgba(196,168,255,.03));box-shadow:inset 0 0 0 .5px rgba(196,168,255,.28)}
+.band b{display:flex;align-items:center;gap:6px;font:600 12.5px var(--r);color:var(--t1)}
+.band b img{width:14px;height:14px}
+.band span{display:block;color:var(--t3)}
+
+/* slices (low) */
+.slices{margin-top:6px}
+.sl{display:grid;grid-template-columns:40px 1fr;column-gap:12px;padding:10px 0;border-top:.5px solid var(--line)}
+.sl:first-child{border-top:0}
+.sl.flash{animation:flash 1.6s ease-out}
+@keyframes flash{0%{background:rgba(124,203,255,.18)}100%{background:transparent}}
+.sl>.t{font:600 11.5px/17px var(--r);color:var(--t2);text-align:right;font-variant-numeric:tabular-nums}
+.strip{display:flex;gap:5px;margin-bottom:8px}
+.strip i{position:relative;width:70px;height:44px;border-radius:5px;background:#111 center/cover;box-shadow:0 0 0 .5px rgba(255,255,255,.13)}
+.strip i.sel{box-shadow:0 0 0 2px var(--sky)}
+.items{list-style:none;display:flex;flex-direction:column;gap:6px}
+.items li{display:grid;grid-template-columns:15px 1fr auto;column-gap:8px;font:13px/1.45 var(--r);color:var(--t1)}
+.items li>img,.items li>.noic{width:15px;height:15px;margin-top:2px}
+.items li.bg{color:var(--t3)}
+.items .m{font:11.5px/19px var(--r);color:var(--t4);white-space:nowrap}
+.quote{grid-column:2/4;margin-top:5px;border-left:2px solid var(--rail);padding:1px 0 1px 10px;display:flex;flex-direction:column;gap:3px;font:12.5px/1.45 var(--r);color:var(--t2);-webkit-user-select:text}
+.quote b{font-weight:600;color:var(--t1)}
+.quote .me b{color:var(--sky)}
+.quote em{font:11px var(--p);font-style:normal;color:var(--t4);margin-right:6px;font-variant-numeric:tabular-nums}
+
+/* inspector */
+.insp{width:300px;flex:none;border-left:.5px solid var(--line);padding:18px 16px;display:flex;flex-direction:column;gap:11px;background:rgba(0,0,0,.12);overflow:auto}
+.insp .big{width:100%;aspect-ratio:16/10;border-radius:8px;background:#111 center/contain no-repeat;box-shadow:0 0 0 .5px rgba(255,255,255,.14),0 6px 18px rgba(0,0,0,.4)}
+.insp h5{font:600 13px var(--r);display:flex;align-items:center;gap:6px}
+.insp h5 img{width:16px;height:16px}
+.insp h5 small{margin-left:auto;font:400 11.5px var(--p);color:var(--t3)}
+.insp p{font:13px/1.5 var(--r);color:var(--t2);-webkit-user-select:text}
+.insp .hint{color:var(--t3)}
+
+/* ask */
+.qa{max-width:640px;margin:8px auto 0}
+.q{font:600 22px/1.3 var(--r);-webkit-user-select:text}
+.ans{font:15.5px/1.6 var(--r);color:rgba(255,255,255,.80);margin-top:14px;-webkit-user-select:text}
+.ans:empty{display:none}
+.ans.in{animation:fadein .35s ease-out}
+.srcs:empty{display:none}
+@keyframes fadein{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
+.cite{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 7px 0 4px;border-radius:10px;background:rgba(124,203,255,.12);color:var(--sky);font:500 11.5px var(--r);vertical-align:1px;margin-left:2px}
+.cite:hover{background:rgba(124,203,255,.22)}
+.cite img{width:12px;height:12px}
+.srcs{margin-top:26px;display:flex;flex-direction:column;gap:10px}
+.src{border-radius:11px;background:rgba(255,255,255,.035);box-shadow:inset 0 0 0 .5px rgba(255,255,255,.07);padding:12px 14px}
+.src header{display:flex;align-items:center;gap:7px;font:600 13px var(--r)}
+.src header img{width:16px;height:16px}
+.src header small{font:400 12px var(--r);color:var(--t3)}
+.src header u{margin-left:auto;text-decoration:none;color:var(--t3);font:500 12px var(--r)}
+.src header u:hover{color:var(--t1)}
+.src .quote{margin-top:8px}
+.followup{margin-top:22px;display:flex;gap:6px;flex-wrap:wrap}
+.followup span{height:26px;padding:0 11px;border-radius:13px;box-shadow:inset 0 0 0 .5px rgba(255,255,255,.18);font:12.5px/26px var(--r);color:var(--t2)}
+.followup span:hover{color:var(--t1);background:rgba(255,255,255,.05)}
+</style>
+
+<div class="drag"></div>
+<div class="win">
+  <aside class="side">
+    <label class="ask"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="5"/><path d="m11 11 3.5 3.5"/></svg><input id="askin" placeholder="Ask or search" autocomplete="off" spellcheck="false"></label>
+    <div class="sec">Days</div>
+    <ul class="nav" id="days"></ul>
+  </aside>
+  <section class="main">
+    <div class="bar" id="bar">
+      <h2 id="title"></h2>
+      <div class="chev" id="chev"><b id="prev">‹</b><b id="next">›</b></div>
+      <div class="seg" id="seg"><b data-z="high">High</b><b data-z="mid">Mid</b><b data-z="low">Low</b></div>
+    </div>
+    <div class="body">
+      <div class="scroll" id="dayv"><div class="page" id="daypage"></div></div>
+      <aside class="insp hide" id="insp"></aside>
+      <div class="scroll hide" id="askv"><div class="page"><div class="qa" id="qa"></div></div></div>
+    </div>
+  </section>
+</div>
+
+<script>
+"use strict";
+// ── bridge ─────────────────────────────────────────────────────────────
+const pending = new Map(); let seq = 0;
+const snoopy = {call(op, args = {}) {
+  const id = ++seq;
+  return new Promise((ok, no) => {
+    pending.set(id, {ok, no});
+    window.webkit.messageHandlers.snoopy.postMessage(JSON.stringify({id, op, args}));
+  });
+}};
+window.__snoopyReply = r => { const p = pending.get(r.id); if (!p) return; pending.delete(r.id); r.ok ? p.ok(r.result) : p.no(new Error(r.error)); };
+
+// ── helpers ────────────────────────────────────────────────────────────
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const hm = ts => { const d = new Date(ts * 1000); let h = d.getHours() % 12 || 12; return `${h}:${String(d.getMinutes()).padStart(2, "0")}`; };
+const dur = m => m < 1 ? "<1 min" : m < 60 ? `${Math.round(m)} min` : `${Math.floor(m / 60)} h${Math.round(m % 60) ? " " + Math.round(m % 60) + " min" : ""}`;
+const dateOf = ts => { const d = new Date(ts * 1000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+const COLORS = ["#9FF5D0", "#FFB3DA", "#7CCBFF", "#C4A8FF", "#E8C07D", "#B9E3A0", "#F2A58E"];
+const color = name => { let h = 0; for (const c of name) h = (h * 31 + c.charCodeAt(0)) >>> 0; return COLORS[h % COLORS.length]; };
+const CHAT = ["WhatsApp", "Messages", "Slack", "Instagram", "Mail"];
+
+const icons = new Map();
+function icon(app) {
+  if (!app) return Promise.resolve(null);
+  if (!icons.has(app)) icons.set(app, snoopy.call("icon", {app}).catch(() => null));
+  return icons.get(app);
+}
+const frames = new Map();
+function frame(id, px) {
+  const k = id + ":" + px;
+  if (!frames.has(k)) frames.set(k, snoopy.call("frame", {id, px}).catch(() => null));
+  return frames.get(k);
+}
+// Fill <img data-app> and <i data-frame> once they're on the page.
+function hydrate(root) {
+  const have = S.day || {icons: {}, shots: {}};
+  root.querySelectorAll("img[data-app]").forEach(el => {
+    const a = el.dataset.app, u = (have.icons || {})[a];
+    if (u) { el.src = u; return; }
+    icon(a).then(u => { if (u) el.src = u; else el.style.visibility = "hidden"; });
+  });
+  root.querySelectorAll("[data-frame]").forEach(el => {
+    const id = +el.dataset.frame, u = (have.shots || {})[id];
+    if (u) { el.style.backgroundImage = `url(${u})`; return; }
+    frame(id, +(el.dataset.px || 240)).then(f => { if (f) el.style.backgroundImage = `url(${f.url})`; });
+  });
+}
+
+// ── state ──────────────────────────────────────────────────────────────
+const S = {days: [], date: null, day: null, zoom: "high", open: new Set(), openSt: new Set(), sel: null, mode: "day"};
+
+async function loadDays() {
+  S.days = await snoopy.call("days");
+  if (!S.date && S.days.length) S.date = S.days[0].date;
+  renderDays();
+}
+function renderDays() {
+  $("#days").innerHTML = S.days.map(d => `<li data-d="${d.date}" class="${S.mode === "day" && d.date === S.date ? "on" : ""}">${esc(d.name)}<em>${esc(d.short)}</em></li>`).join("");
+}
+$("#days").addEventListener("click", e => { const li = e.target.closest("li"); if (li) go(li.dataset.d); });
+
+const dayCache = new Map();
+function fetchDay(date, fresh) {
+  if (fresh || !dayCache.has(date)) dayCache.set(date, snoopy.call("day", {date}).catch(e => { dayCache.delete(date); throw e; }));
+  return dayCache.get(date);
+}
+function prefetch() {
+  const i = S.days.findIndex(d => d.date === S.date);
+  [i - 1, i + 1, i + 2].forEach(j => { if (S.days[j]) fetchDay(S.days[j].date); });
+}
+let going = 0;
+async function go(date, opts = {}) {
+  const me = ++going;
+  const day = await fetchDay(date, opts.fresh);
+  if (me !== going) return;
+  if (date !== S.date) { S.open.clear(); S.openSt.clear(); S.sel = null; $("#dayv").scrollTop = 0; }
+  S.date = date; S.mode = "day"; S.day = day;
+  if (opts.zoom) S.zoom = opts.zoom;
+  showDayMode(); renderDays(); render();
+  if (opts.ts) reveal(opts.ts);
+  prefetch();
+}
+function showDayMode() {
+  $("#askv").classList.toggle("hide", S.mode !== "day" ? false : true);
+  $("#dayv").classList.toggle("hide", S.mode !== "day");
+  $("#chev").classList.toggle("hide", S.mode !== "day");
+  $("#seg").classList.toggle("hide", S.mode !== "day");
+  $("#insp").classList.toggle("hide", S.mode !== "day" || S.zoom !== "low");
+}
+
+// ── the day ────────────────────────────────────────────────────────────
+function setZoom(z) {
+  S.zoom = z; S.open.clear(); S.openSt.clear();
+  if (z !== "low") S.sel = null;
+  showDayMode(); render();
+}
+$("#seg").addEventListener("click", e => { const b = e.target.closest("b"); if (b) setZoom(b.dataset.z); });
+$("#prev").addEventListener("click", () => step(1));
+$("#next").addEventListener("click", () => step(-1));
+function step(dir) {
+  const i = S.days.findIndex(d => d.date === S.date);
+  const j = i + dir;
+  if (j >= 0 && j < S.days.length) go(S.days[j].date);
+}
+
+// Each zoom has a default for what's open; a click flips it for that row.
+// A row with a single part has nothing more to show in Mid, so it stays shut.
+const isOpen = i => {
+  const many = S.day.rows[i].stretches.length > 1;
+  const dflt = S.zoom === "low" || (S.zoom === "mid" && many);
+  return S.open.has(i) ? !dflt : dflt;
+};
+const stOpen = k => S.zoom === "low" ? !S.openSt.has(k) : S.openSt.has(k);
+
+function render() {
+  const d = S.day; if (!d) return;
+  $("#title").innerHTML = `${esc(d.name)}<span>${esc(d.long)}</span>`;
+  const i = S.days.findIndex(x => x.date === S.date);
+  $("#prev").classList.toggle("off", i < 0 || i >= S.days.length - 1);
+  $("#next").classList.toggle("off", i <= 0);
+  document.querySelectorAll("#seg b").forEach(b => b.classList.toggle("on", b.dataset.z === S.zoom));
+  const page = $("#daypage");
+  let h = "";
+  if (d.notice) h += `<p class="notice">${esc(d.notice.line)}<span>${esc(d.notice.detail)}</span></p>`;
+  if (!d.rows.length) {
+    h += `<p class="empty">${d.waiting ? "Snoopy is still reading this day. It'll show up here as it goes." : "Nothing from this day."}</p>`;
+    page.innerHTML = h; return;
+  }
+  if (S.zoom === "high" && d.lede) h += `<p class="lede">${esc(d.lede)}</p>`;
+  const side = d.alongside.length > 0 && S.zoom !== "low";
+  h += `<div class="tl${side ? "" : " noside"}"><span></span><span></span><span></span><div class="colh">${side ? "Alongside" : ""}</div>`;
+  const now = Date.now() / 1000;
+  d.rows.forEach((r, ri) => {
+    const live = d.isToday && now - r.end < 15 * 60;
+    const open = isOpen(ri);
+    const cls = ["n", ri === 0 ? "first" : "", ri === d.rows.length - 1 ? "last" : ""].join(" ");
+    h += `<div class="${cls}" data-row="${ri}"><div class="t${live ? " live" : ""}">${hm(r.start)}</div><div class="r"><i class="${live ? "live" : r.minutes >= 60 ? "big" : ""}"></i></div><div class="c">
+      <h4 class="hd" data-toggle="${ri}"><span class="tt">${esc(r.title)}</span><small class="${live ? "live" : ""}">${hm(r.start)} – ${live ? "now" : hm(r.end)}</small><span class="x">${open ? "⌄" : "›"}</span></h4>
+      ${r.summary ? `<div class="d">${esc(r.summary)}</div>` : ""}
+      ${!open ? people(r) + thumbs(r.frames, r.apps[0]) : stretches(r, ri, live)}
+    </div><div class="a" ${ri === 0 ? 'id="along"' : ""}></div></div>`;
+  });
+  h += `</div>`;
+  page.innerHTML = h;
+  hydrate(page);
+  placeAlongside();
+  renderInspector();
+}
+
+function people(r) {
+  if (!r.people.length) return "";
+  const app = r.apps.find(a => CHAT.includes(a)) || "";
+  return `<div class="pills">${r.people.slice(0, 6).map(p => `<span class="pill"><span class="av" style="background:${color(p)}">${esc(p[0] || "?")}${app ? `<img data-app="${esc(app)}">` : ""}</span>${esc(p)}</span>`).join("")}</div>`;
+}
+function thumbs(ids, app) {
+  if (!ids.length) return "";
+  return `<div class="thumbs">${ids.map((id, k) => `<i data-frame="${id}" data-px="240">${k === ids.length - 1 && app ? `<img data-app="${esc(app)}">` : ""}</i>`).join("")}</div>`;
+}
+function stretches(r, ri, rowLive) {
+  let h = `<div class="sub">`;
+  r.stretches.forEach((s, si) => {
+    const k = ri + ":" + si, open = stOpen(k);
+    const live = rowLive && si === r.stretches.length - 1;
+    const cls = ["n", si === 0 ? "first" : "", si === r.stretches.length - 1 ? "last" : ""].join(" ");
+    h += `<div class="${cls}"><div class="t">${hm(s.start)}</div><div class="r"><i class="${live ? "live" : s.minutes >= 30 ? "big" : ""}"></i></div><div class="c">
+      <h4 class="hd" data-st="${k}"><span class="tt">${esc(s.title)}</span><small class="${live ? "live" : ""}">${live ? "now" : dur(s.minutes)}</small><span class="x">${open ? "⌄" : "›"}</span></h4>
+      ${s.summary && !open ? `<div class="d">${esc(s.summary)}</div>` : ""}
+      ${open ? slicesHtml(s) : thumbs(s.frames, s.apps[0])}
+    </div></div>`;
+  });
+  return h + `</div>`;
+}
+function slicesHtml(s) {
+  return `<div class="slices">${s.slices.map(sl => `<div class="sl" data-slice="${sl.start}"><div class="t">${hm(sl.start)}</div><div>
+      ${sl.frames.length ? `<div class="strip">${sl.frames.map(f => `<i data-frame="${f.id}" data-px="200" data-pick="${f.id}" class="${S.sel && S.sel.id === f.id ? "sel" : ""}"></i>`).join("")}</div>` : ""}
+      <ul class="items">${sl.items.map(it => `<li class="${it.background ? "bg" : ""}">${it.apps[0] ? `<img data-app="${esc(it.apps[0])}">` : `<span class="noic"></span>`}<span>${esc(it.text)}</span><span class="m">${it.background ? "background" : dur(it.minutes)}</span></li>`).join("")}
+      </ul></div></div>`).join("")}</div>`;
+}
+
+$("#daypage").addEventListener("click", e => {
+  const pick = e.target.closest("[data-pick]");
+  if (pick) { selectFrame(+pick.dataset.pick); return; }
+  const t = e.target.closest("[data-toggle]");
+  if (t) { const i = +t.dataset.toggle; S.open.has(i) ? S.open.delete(i) : S.open.add(i); render(); return; }
+  const st = e.target.closest("[data-st]");
+  if (st) { const k = st.dataset.st; S.openSt.has(k) ? S.openSt.delete(k) : S.openSt.add(k); render(); }
+});
+
+// Background bands sit beside the rows they ran alongside.
+function placeAlongside() {
+  const col = document.getElementById("along");
+  if (!col || !S.day.alongside.length) return;
+  const tl = col.closest(".tl").getBoundingClientRect();
+  const rows = [...document.querySelectorAll(".tl > .n")];
+  const top = ts => {
+    let best = rows[0];
+    for (const el of rows) { const r = S.day.rows[+el.dataset.row]; if (r && r.start <= ts) best = el; }
+    return best.querySelector(".c").getBoundingClientRect().top - col.getBoundingClientRect().top;
+  };
+  if (S.zoom === "low") { col.innerHTML = ""; return; }
+  col.innerHTML = S.day.alongside.map(a => {
+    const y = top(a.start), y2 = Math.max(top(a.end) + 60, y + 90);
+    return `<div class="band" style="top:${y}px;height:${Math.min(y2 - y, tl.height - y)}px"><b>${a.apps[0] ? `<img data-app="${esc(a.apps[0])}">` : ""}${esc(a.title)}</b>${a.summary ? `<span>${esc(a.summary)}</span>` : ""}<span>${hm(a.start)} – ${hm(a.end)}</span></div>`;
+  }).join("");
+  hydrate(col);
+}
+
+// ── inspector (Low) ────────────────────────────────────────────────────
+function selectFrame(id) { S.sel = {id}; render(); }
+async function renderInspector() {
+  const el = $("#insp");
+  if (S.zoom !== "low") { el.classList.add("hide"); return; }
+  el.classList.remove("hide");
+  if (!S.sel) {
+    const all = [...document.querySelectorAll("[data-pick]")];
+    if (!all.length) { el.innerHTML = ""; return; }
+    S.sel = {id: +all[all.length - 1].dataset.pick};
+    all[all.length - 1].classList.add("sel");
+  }
+  const id = S.sel.id, small = (S.day.shots || {})[id];
+  if (small) el.innerHTML = `<div class="big" style="background-image:url(${small})"></div>`;
+  const f = await frame(id, 1400);
+  if (!f || !S.sel || S.sel.id !== id) return;
+  el.innerHTML = `<div class="big" style="background-image:url(${f.url})"></div>
+    <h5><img data-app="${esc(f.app)}">${esc(f.app)}<small>${hm(f.ts)}</small></h5>
+    ${said(id) ? `<p>${esc(said(id))}</p>` : ""}`;
+  hydrate(el);
+}
+
+// What was going on when a screenshot was taken: the items that cite it,
+// else its slice's first item.
+function said(id) {
+  for (const r of S.day.rows) for (const st of r.stretches) for (const sl of st.slices || []) {
+    if (!sl.frames.some(f => f.id === id)) continue;
+    const own = sl.items.filter(it => it.frames.includes(id));
+    return (own.length ? own : sl.items.slice(0, 1)).map(it => it.text).join(" ");
+  }
+  return "";
+}
+function reveal(ts) {
+  const all = [...document.querySelectorAll("[data-slice]")];
+  if (!all.length) return;
+  let best = all[0];
+  for (const el of all) if (+el.dataset.slice <= ts) best = el;
+  best.scrollIntoView({block: "center"});
+  best.classList.add("flash");
+}
+
+// ── ask ────────────────────────────────────────────────────────────────
+$("#askin").addEventListener("keydown", e => { if (e.key === "Enter" && e.target.value.trim()) ask(e.target.value.trim()); });
+let asking = 0;
+async function ask(q) {
+  const me = ++asking;
+  S.mode = "ask"; showDayMode(); renderDays();
+  $("#title").textContent = "Ask";
+  $("#askin").value = q;
+  $("#qa").innerHTML = `<div class="q">${esc(q)}</div><div class="ans" id="ans"></div><div class="srcs" id="srcs"></div>`;
+  snoopy.call("sources", {q}).then(src => { if (me === asking && !$("#ans").textContent) { $("#srcs").innerHTML = srcCards(src); hydrate($("#srcs")); } }).catch(() => {});
+  let r;
+  try { r = await snoopy.call("ask", {q}); }
+  catch (e) { r = {answer: "That didn't work. Try again in a moment.", sources: [], follow_ups: []}; }
+  if (me !== asking) return;
+  const by = new Map(r.sources.map(s => [s.n, s]));
+  const ans = esc(r.answer).replace(/\[(\d+)\]/g, (m, n) => {
+    const s = by.get(+n); if (!s) return "";
+    return `<span class="cite" data-go="${s.ts}"><img data-app="${esc(s.app)}">${hm(s.ts)}</span>`;
+  });
+  $("#qa").innerHTML = `<div class="q">${esc(q)}</div><div class="ans in">${ans}</div>
+    <div class="srcs">${srcCards(r.sources)}</div>
+    ${r.follow_ups.length ? `<div class="followup">${r.follow_ups.map(f => `<span data-q="${esc(f)}">${esc(f)}</span>`).join("")}</div>` : ""}`;
+  hydrate($("#qa"));
+}
+function srcCards(list) {
+  return list.map(s => `<div class="src"><header><img data-app="${esc(s.app)}">${esc(s.chat || s.title || s.app)}<small>${esc(when(s.ts))}</small><u data-go="${s.ts}">Open ›</u></header>
+      <div class="quote">${(s.context.length ? s.context : [{ts: s.ts, who: s.title, me: s.title === "You", text: s.text}]).map(c => `<div class="${c.me ? "me" : ""}"><em>${hm(c.ts)}</em>${c.who ? `<b>${esc(c.who)}</b> ` : ""}${esc(c.text)}</div>`).join("")}</div></div>`).join("");
+}
+function when(ts) {
+  const d = dateOf(ts), day = S.days.find(x => x.date === d);
+  return `${day ? day.name : new Date(ts * 1000).toLocaleDateString(undefined, {month: "short", day: "numeric"})}, ${hm(ts)}`;
+}
+$("#qa").addEventListener("click", e => {
+  const g = e.target.closest("[data-go]");
+  if (g) { const ts = +g.dataset.go; go(dateOf(ts), {zoom: "low", ts}); return; }
+  const f = e.target.closest("[data-q]");
+  if (f) ask(f.dataset.q);
+});
+
+// ── start ──────────────────────────────────────────────────────────────
+window.snoopyRefresh = async () => {
+  await loadDays();
+  if (S.mode === "day" && S.date) {
+    const keep = $("#dayv").scrollTop;
+    S.day = await fetchDay(S.date, true); render(); $("#dayv").scrollTop = keep;
+  }
+};
+window.addEventListener("resize", () => placeAlongside());
+setInterval(() => { if (S.mode === "day" && S.day && S.day.isToday) window.snoopyRefresh(); }, 60000);
+(async () => { await loadDays(); if (S.date) go(S.date); })();
+// The page stays hidden until the first day is drawn, so it opens complete.
+document.documentElement.style.visibility = "hidden";
+const t0 = Date.now(), firstPaint = setInterval(() => { if (S.day || S.days.length === 0 || Date.now() - t0 > 1500) { document.documentElement.style.visibility = ""; clearInterval(firstPaint); } }, 16);
+</script>
+</html>

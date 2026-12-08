@@ -29,12 +29,13 @@ import time
 import snoopy.config as config
 from snoopy import journal
 from snoopy.collectors.base import BaseCollector
-from snoopy.understand import day, notes
+from snoopy.understand import day, notes, slices, story
 from snoopy.understand.provider import get_provider
 
 log = logging.getLogger(__name__)
 
 _BACKOFF_S = 600
+_SLICE_BUDGET_S = 60.0  # seconds of slice reading per pass
 
 
 def recorder(conn: sqlite3.Connection, model: str):
@@ -75,8 +76,25 @@ class Understander:
         self.open_start: float | None = None
         self.failed_at = 0.0
 
+    def _image(self, path: str) -> bytes:
+        if self.load_image is not None:
+            return self.load_image(path)
+        from snoopy.screen.sck import jpeg_bytes
+        return jpeg_bytes(path, config.NOTE_IMAGE_QUALITY)
+
     def step(self, now: float) -> dict:
-        done = {"notes": 0, "labels": 0}
+        done = {"notes": 0, "labels": 0, "slices": 0, "stories": 0}
+        # The 5-minute slices keep their own queue and never give up (see
+        # snoopy.understand.slices), so they run apart from the backoff below.
+        try:
+            done["slices"] = slices.run(self.conn, self.provider, now, self._image,
+                                        budget_s=_SLICE_BUDGET_S)
+            done["stories"] = story.update(self.conn, self.provider, now)
+            if done["stories"]:  # have its screenshots ready before the window asks
+                from snoopy.app import data
+                data.warm(self.conn, dt.date.fromtimestamp(now).isoformat(), now)
+        except Exception as e:  # noqa: BLE001 - keep the daemon alive
+            log.warning("[understand] slices pass failed: %s", e)
         if now - self.failed_at < _BACKOFF_S:
             return done
         try:
@@ -138,8 +156,9 @@ class UnderstandCollector(BaseCollector):
         if self._worker is None:
             return
         done = self._worker.step(time.time())
-        if done["notes"] or done["labels"]:
-            log.info("[understand] %d notes, %d session labels", done["notes"], done["labels"])
+        if any(done.values()):
+            log.info("[understand] %d notes, %d session labels, %d slices, %d day stories",
+                     done["notes"], done["labels"], done["slices"], done["stories"])
 
     def teardown(self) -> None:
         w = getattr(self, "_worker", None)

@@ -14,6 +14,7 @@ dependencies = [
     "pyobjc-framework-FSEvents",
     "pyobjc-framework-screencapturekit>=13.1",
     "pyobjc-framework-applicationservices>=13.1",
+    "pyobjc-framework-WebKit>=13.1",
 ]
 
 [project.scripts]

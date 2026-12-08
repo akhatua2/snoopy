@@ -217,10 +217,12 @@ class TestSessions:
         frame(conn, T0 + 500, "Code")                    # a run still open
         model = FakeModel()
         u = worker.Understander(conn, model, load_image=load)
+        older = ("slice_items", "probe", "day_story")    # the 5-minute slices, tested apart
         u.step(T0 + 1000)                                # session closed, run not ready
-        assert [c[0] for c in model.calls] == ["day_rows"]   # rows don't wait for notes
+        assert [c[0] for c in model.calls if c[0] not in older] == ["day_rows"]
         u.step(T0 + 1100)                                # run waited 600 s: note, then label
-        assert [c[0] for c in model.calls] == ["day_rows", "screen_note", "session_label"]
+        assert [c[0] for c in model.calls if c[0] not in older] == [
+            "day_rows", "screen_note", "session_label"]
 
     def test_failure_backs_off(self, conn):
         window(conn, T0, "Code", 600)

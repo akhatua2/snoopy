@@ -1,0 +1,213 @@
+"""The 5-minute slices queue and the day story built from it."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import sqlite3
+
+import pytest
+
+from snoopy import config, journal
+from snoopy.db import Database
+from snoopy.understand import slices, story
+from snoopy.understand.provider import ModelError, Usage
+
+DAY = dt.date(2026, 12, 1)
+T0 = dt.datetime(2026, 12, 1, 9, 0).timestamp()
+
+
+@pytest.fixture(autouse=True)
+def owner(monkeypatch):
+    monkeypatch.setattr(config, "USER_NAMES", {"Arpan"})
+
+
+@pytest.fixture
+def conn(tmp_path):
+    with Database(tmp_path / "t.db"):
+        pass
+    c = sqlite3.connect(tmp_path / "t.db")
+    journal.ensure_schema(c)
+    story.ensure_schema(c)
+    yield c
+    c.close()
+
+
+def frame(conn, ts, app="Code", title="w"):
+    conn.execute("INSERT INTO screen_frames (timestamp, trigger, display_id, app_name, "
+                 "window_title, path) VALUES (?, 'check', 1, ?, ?, ?)",
+                 (ts, app, title, f"/f/{ts}.heic"))
+
+
+def window(conn, ts, app, dur, title="w"):
+    conn.execute("INSERT INTO window_events (timestamp, app_name, window_title, duration_s, "
+                 "active_s) VALUES (?, ?, ?, ?, ?)", (ts, app, title, dur, dur))
+
+
+def load(_path):
+    return b"jpeg"
+
+
+class Model:
+    """Answers each slice with one item citing its first screenshot."""
+
+    def __init__(self):
+        self.calls: list[str] = []
+        self.down = False        # nothing gets through
+        self.bad_slices: set[str] = set()   # these spans fail while the rest work
+        self.last_usage = Usage(100, 10, cost_usd=0.001)
+        self.prompts: list[str] = []
+
+    def json(self, prompt, schema, schema_name, images=(), **_kw):
+        self.calls.append(schema_name)
+        if self.down:
+            raise ModelError("HTTP 401: invalid key")
+        if schema_name == "probe":
+            return {"ok": True}
+        if schema_name == "slice_items":
+            self.prompts.append(prompt)
+            if any(f"THIS SLICE: {s}" in prompt for s in self.bad_slices):
+                raise ModelError("HTTP 400: bad image")
+            prev = "#1 " in prompt.split("== PREVIOUS SLICE'S ITEMS ==")[1][:200]
+            return {"items": [
+                {"continues": 1 if prev else None, "text": "Worked on Snoopy", "who": [],
+                 "apps": ["Code"], "attention": "foreground", "minutes": 4,
+                 "evidence": ["S1"]},
+                {"continues": None, "text": "Made up from the context", "who": [],
+                 "apps": ["Code"], "attention": "foreground", "minutes": 1,
+                 "evidence": ["C1"]},
+            ]}
+        if schema_name == "day_story":
+            n = prompt.count("\n") and len([ln for ln in prompt.splitlines()
+                                            if ln[:1].isdigit() and ". " in ln[:5]])
+            return {"lede": "Mostly Snoopy.",
+                    "rows": [{"title": "Snoopy", "summary": "Built the queue.",
+                              "items": list(range(1, n + 1)),
+                              "stretches": [{"title": "Built the queue", "summary": "",
+                                             "items": list(range(1, n + 1))}]}],
+                    "alongside": []}
+        raise AssertionError(schema_name)
+
+
+def busy(conn, start, minutes):
+    """A frame and a window event in every slice from `start` for `minutes`."""
+    for m in range(0, minutes, 5):
+        ts = start + m * 60 + 30
+        frame(conn, ts)
+        window(conn, ts, "Code", 200)
+    conn.commit()
+
+
+class TestQueue:
+    def test_settled_slices_are_queued_once(self, conn):
+        now = T0 + 20 * 60
+        assert slices.enqueue(conn, now) > 0
+        assert slices.enqueue(conn, now) == 0
+        newest = conn.execute("SELECT MAX(start) FROM slices").fetchone()[0]
+        assert newest + slices.SLICE_S + slices.SETTLE_S <= now
+
+    def test_empty_minutes_need_no_call(self, conn):
+        m = Model()
+        slices.run(conn, m, T0 + 20 * 60, load)
+        assert "slice_items" not in m.calls
+        assert conn.execute("SELECT COUNT(*) FROM slices WHERE state = 'pending'"
+                            ).fetchone()[0] == 0
+
+    def test_items_without_own_evidence_are_dropped(self, conn):
+        busy(conn, T0, 10)
+        m = Model()
+        slices.run(conn, m, T0 + 20 * 60, load)
+        items = slices.day_items(conn, DAY)
+        assert items and all(it.text == "Worked on Snoopy" for it in items)
+        assert items[0].frames
+
+    def test_a_slice_sees_the_one_before(self, conn):
+        busy(conn, T0, 10)
+        m = Model()
+        slices.run(conn, m, T0 + 20 * 60, load)
+        first, second = slices.day_items(conn, DAY)[:2]
+        assert second.continues == first.id
+
+    def test_nothing_is_lost_while_the_model_is_unreachable(self, conn):
+        busy(conn, T0, 10)
+        m = Model()
+        m.down = True
+        now = T0 + 20 * 60
+        assert slices.run(conn, m, now, load) == 0
+        assert slices.world(conn) is not None
+        # It doesn't hammer the API while down.
+        m.calls.clear()
+        slices.run(conn, m, now + 60, load)
+        assert m.calls == []
+        # Days later it comes back and catches up.
+        m.down = False
+        later = now + 3 * 86400
+        while slices.run(conn, m, later, load):
+            pass
+        assert slices.world(conn) is None
+        assert len(slices.day_items(conn, DAY)) == 2
+
+    def test_one_bad_slice_waits_and_the_rest_go_on(self, conn):
+        busy(conn, T0, 15)
+        m = Model()
+        m.bad_slices = {"09:05–09:10"}
+        slices.run(conn, m, T0 + 25 * 60, load)
+        state = dict(conn.execute("SELECT start, state FROM slices WHERE start >= ?"
+                                  " AND start < ?", (T0, T0 + 900)))
+        assert state[T0] == "done" and state[T0 + 600] == "done"
+        assert state[T0 + 300] == "pending"
+        assert slices.world(conn) is None
+
+    def test_waiting_message_only_after_a_while_and_plain(self, conn):
+        busy(conn, T0, 5)
+        m = Model()
+        m.down = True
+        slices.run(conn, m, T0 + 10 * 60, load)
+        assert slices.waiting_message(conn, T0 + 11 * 60) is None
+        line, detail = slices.waiting_message(conn, T0 + 60 * 60)
+        assert line == "OpenAI key isn't working"
+        assert ":" not in line + detail
+
+    def test_unread_minutes_keep_their_screenshots(self, conn):
+        busy(conn, T0, 10)
+        slices.enqueue(conn, T0 + 20 * 60)
+        assert slices.pending_frames_before(conn) is not None
+
+
+class TestStory:
+    def test_times_and_people_come_from_the_items(self, conn):
+        busy(conn, T0, 15)
+        m = Model()
+        now = T0 + 25 * 60
+        slices.run(conn, m, now, load)
+        s = story.write(conn, m, DAY, now)
+        assert s.lede == "Mostly Snoopy."
+        row = s.rows[0]
+        assert row.title == "Snoopy" and row.start == T0
+        assert row.end == T0 + 15 * 60
+        assert row.hours[9] == 12
+        assert row.stretches[0].items == row.items
+        assert json.loads(conn.execute("SELECT data FROM day_stories").fetchone()[0])
+
+    def test_today_is_rebuilt_at_most_every_few_minutes(self, conn):
+        busy(conn, T0, 10)
+        m = Model()
+        now = T0 + 20 * 60
+        slices.run(conn, m, now, load)
+        assert story.update(conn, m, now) == 1
+        busy(conn, T0 + 10 * 60, 5)
+        slices.run(conn, m, now + 5 * 60, load)
+        assert story.update(conn, m, now + 5 * 60) == 0
+        assert story.update(conn, m, now + story.TODAY_EVERY_S) == 1
+
+    def test_unknown_or_repeated_numbers_are_ignored(self):
+        its = [slices.Item(f"{T0}:0", T0, "a", ["Daniel"], ["Slack"], False, 3, [1], None),
+               slices.Item(f"{T0 + 300}:0", T0 + 300, "b", ["Arpan"], ["Slack"], False, 2,
+                           [], None)]
+        raw = {"lede": "x", "alongside": [],
+               "rows": [{"title": "Daniel", "summary": "", "items": [1, 2, 2, 99],
+                         "stretches": []},
+                        {"title": "Again", "summary": "", "items": [1], "stretches": []}]}
+        s = story.build(its, raw, DAY.isoformat(), T0)
+        assert [r.title for r in s.rows] == ["Daniel"]
+        assert s.rows[0].people == ["Daniel"]

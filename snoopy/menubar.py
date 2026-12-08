@@ -257,6 +257,13 @@ def gather_stats(db_path: Path, now: float | None = None, counts: bool = True) -
         stats.issue = describe_issue(
             [(s.name, s.error) for s in statuses if s.status != "ok"], helpers,
         )
+        if stats.issue is None:
+            from snoopy.understand import slices
+
+            waiting = slices.waiting_message(conn, now)
+            if waiting:  # recording is fine; reading the day is stuck
+                stats.issue = (waiting[0], waiting[1], "")
+                stats.problems += ("understand",)
 
         if counts:
             midnight = datetime.fromtimestamp(now).replace(
@@ -1525,6 +1532,17 @@ class StatusBarController(NSObject):
         self._hide()
 
     def onOpenJournal_(self, _sender):
+        self._hide()
+        try:
+            from snoopy.app.window import open_window
+        except ImportError as e:  # WebKit bindings missing: fall back to the files
+            print(f"[menubar] can't open the window: {e}", file=sys.stderr)
+            self._open_journal_folder()
+            return
+        open_window()
+
+    @staticmethod
+    def _open_journal_folder():
         import snoopy.config as config
 
         folder = config.DATA_DIR / "journal"
@@ -1533,7 +1551,6 @@ class StatusBarController(NSObject):
         if not target.exists():
             target.mkdir(parents=True, exist_ok=True)
         AppKit.NSWorkspace.sharedWorkspace().openURL_(AppKit.NSURL.fileURLWithPath_(str(target)))
-        self._hide()
 
     @objc.typedSelector(b"v@:@")
     def startTrainingSchedule_(self, _timer):

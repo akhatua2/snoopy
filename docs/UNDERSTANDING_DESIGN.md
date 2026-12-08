@@ -174,6 +174,51 @@ reading every frame is the big part, ~300–600 frames a day at maybe ~1.5k
 tokens each plus their logs, about 1M input tokens, plus the provisional
 session labels. At $0.10/M, halved by Flex, roughly $0.10–0.20 a day.
 
+## 3. Five-minute slices, the day's story, the window (step 3)
+
+The window shows a day at three levels, all built from one lowest level.
+
+**Low: slices** (`understand/slices.py`). The day is cut into fixed,
+clock-aligned 5-minute slices. Two minutes after a slice ends, one call reads
+it: its screenshots (up to 8) and logs, the 5 minutes before as context only
+(2 screenshots plus logs), and the previous slice's items. Back come 1–4
+items: a sentence, the people, the apps, foreground or background, rough
+minutes, and the ids of the screenshots and log lines that show it. Code drops
+any item that cites nothing from its own slice, so context can't leak in. An
+item can say it continues one of the previous slice's items, which is how a
+conversation reads as one across slices. Empty slices (lid closed, away) are
+marked without a call; recent ones are checked again for things recorded late.
+
+**Never fail.** The queue lives in the `slices` table. If the model can't be
+reached (offline, bad key, no credit, outage), a tiny probe call says so, and
+the queue waits and looks again every 5 minutes for as long as it takes; the
+panel says so after 30 minutes, in words you can act on. If only one slice
+fails, it waits longer between tries and the queue moves on. Screenshots are
+never pruned while their minutes are unread. Today goes first, oldest slice
+first; then the past 7 days, newest first.
+
+**High and Mid: the story** (`understand/story.py`). One call groups a day's
+items into rows (High: the few things the day was about), each split into
+stretches (Mid), plus background things that played alongside and a one- or
+two-sentence lede. The model only names and groups; times, minutes per hour,
+people, apps and screenshots are computed from the items. Today's story is
+rebuilt at most every 10 minutes as slices come in; a past day's once its
+slices are all read.
+
+**Ask** (`understand/ask.py`). Search is local: the question's words are looked
+up in slice items, chats, texts and mail subjects. Only the best ~30 snippets
+go to the model, which answers in a few sentences citing them ([3]); the window
+shows the cited sources and opens the day at that moment.
+
+**The window** (`app/window.py`, `app/web/index.html`). A normal window in
+Snoopy.app holding a web view. The page ships with Snoopy and talks to Python
+through a message bridge; no network port is opened. "Open journal" in the
+menu bar opens it.
+
+**Cost** measured on a real afternoon: about $0.001 per busy slice with Luna
+on Flex, plus about a cent for the day's story; roughly $0.10–0.15 for a full
+day.
+
 ## Model interface
 
 One small interface with a provider behind it: OpenAI GPT-6 Luna first (Flex,
@@ -198,6 +243,13 @@ snoopy/journal.py             sessions, briefs, labels, day rollup (upgraded in 
 snoopy/understand/
   provider.py                 model interface; OpenAI (Luna) and Ollama providers
   notes.py                    window visits + frames -> notes
+  slices.py                   5-minute slices: queue, reading, never-fail
+  story.py                    a day's rows, stretches, alongside, lede
+  ask.py                      local search + cited answers
+snoopy/app/
+  data.py                     what the window shows, read from the database
+  window.py                   the window, web view and bridge
+  web/index.html              the page
 ```
 
 ## How we know it's working

@@ -291,17 +291,28 @@ class ScreenCollector(BaseCollector):
             str(path), width, height, nbytes, len(shot.hidden))))
         log.debug("[screen] kept %s frame of %s (%d KB)", shot.trigger, shot.app, nbytes // 1024)
 
+    def _has_slices(self) -> bool:
+        return bool(self.db.query(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slices'"))
+
     def _prune(self, now: float) -> None:
         """Delete frames older than SCREEN_KEEP_DAYS, then oldest first until
-        the total is under SCREEN_MAX_BYTES. Rows stay, with path NULL."""
+        the total is under SCREEN_MAX_BYTES, but never one from minutes not
+        read yet (see snoopy.understand.slices). Rows stay, with path NULL."""
         rows = self.db.query(
             "SELECT id, timestamp, path, bytes FROM screen_frames "
             "WHERE path IS NOT NULL ORDER BY timestamp")
         cutoff = now - config.SCREEN_KEEP_DAYS * 86400
         total = sum(r[3] or 0 for r in rows)
+        # Never delete a screenshot whose 5 minutes haven't been read yet.
+        unread = self.db.query("SELECT MIN(start) FROM slices WHERE state = 'pending'"
+                               ) if self._has_slices() else [(None,)]
+        keep_from = unread[0][0] if unread and unread[0][0] is not None else float("inf")
         gone = []
         for rid, ts, path, nbytes in rows:
             if ts >= cutoff and total <= config.SCREEN_MAX_BYTES:
+                break
+            if ts >= keep_from:
                 break
             try:
                 os.remove(path)
