@@ -688,6 +688,17 @@ class Database:
             )
             conn.commit()
 
+    def forget_run_statuses(self, keep: set[str]) -> None:
+        """Drop the run status of collectors that no longer run, so a removed
+        collector doesn't show as stopped forever."""
+        conn = self._ensure_conn()
+        with self._lock:
+            names = [n for (n,) in conn.execute(
+                "SELECT collector_name FROM collector_state WHERE collector_name LIKE 'run:%'")]
+            gone = [(n,) for n in names if n[len("run:"):] not in keep]
+            conn.executemany("DELETE FROM collector_state WHERE collector_name = ?", gone)
+            conn.commit()
+
     def upsert_claude_sessions(self, rows: list[tuple]) -> None:
         """Merge (session_id, project_path, cwd, title, first_prompt, first_ts, last_ts) rows.
 

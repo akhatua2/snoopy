@@ -202,6 +202,7 @@ class Daemon:
             self.collectors.append(collector)
             collector.start()
             log.info("collector %s started", collector.name)
+        self.db.forget_run_statuses({c.name for c in self.collectors})
 
     def _stop_collectors(self) -> None:
         # Signal every collector first, then join briefly. Stopping them one
