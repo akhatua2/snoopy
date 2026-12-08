@@ -221,10 +221,14 @@ class ScreenCollector(BaseCollector):
 
     @staticmethod
     def _front(windows: list[Win]) -> Win | None:
-        app = NSWorkspace.sharedWorkspace().frontmostApplication()
-        if app is None:
+        # activeApplication() asks the window server each time.
+        # frontmostApplication() only updates when the main run loop spins,
+        # which the daemon's collector threads never do: it went stale, so a
+        # switch to another app was missed and its frames carried the old name.
+        app = NSWorkspace.sharedWorkspace().activeApplication()
+        if not app:
             return None
-        pid = app.processIdentifier()
+        pid = int(app.get("NSApplicationProcessIdentifier", 0))
         return next((w for w in windows if w.pid == pid and w.layer == 0), None)
 
     @staticmethod

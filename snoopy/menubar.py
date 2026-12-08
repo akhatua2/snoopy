@@ -52,10 +52,10 @@ _ALERT_INTERVAL = 300.0  # background check that drives the "needs attention" ca
 # Timeline geometry (points).
 _TIME_W = 38          # right-aligned time column
 _TEXT_X = _TIME_W + 12
-_THUMB = (58, 37)     # every screenshot the same size, two headline lines tall
+_THUMB = (52, 33)     # every screenshot the same size, two headline lines tall
 _ICON = 18
 _ICON_STEP = 12       # overlapping app icons
-_ROW_GAP = 14
+_ROW_GAP = 12
 _TIMELINE_MAX = 290   # taller than this, it scrolls (about three rows and a bit)
 _FADE = 28            # older rows fade out under the top edge
 _FULL_DASH_MIN = 45   # an hour's dash is fully lit at this many minutes
@@ -522,7 +522,7 @@ def _dash(frame, minutes, live):
             pulse.setRepeatCount_(1e9)
             g.addAnimation_forKey_(pulse, "pulse")
         return view
-    alpha = 0.08 if minutes <= 0 else 0.2 + 0.7 * min(1.0, minutes / _FULL_DASH_MIN)
+    alpha = 0.08 if minutes <= 0 else 0.18 + 0.57 * min(1.0, minutes / _FULL_DASH_MIN)
     return _layer_view(frame, _DASH_RGB, alpha, 1.5)
 
 
@@ -537,17 +537,17 @@ def build_timeline(rows: list[TimelineRow], width: float, hour_now: int):
         right_w = _THUMB[0] + 6 if r.thumb is not None else stack_w
         text_w = width - _TEXT_X - (right_w + 10 if right_w else 0)
 
-        t = _label(r.time, 11, secondary=True)
-        t.setFont_(AppKit.NSFont.monospacedDigitSystemFontOfSize_weight_(11, 0.0))
+        t = _label(r.time, 10.5, secondary=True)
+        t.setFont_(AppKit.NSFont.monospacedDigitSystemFontOfSize_weight_(10.5, 0.0))
         t.setTextColor_(AppKit.NSColor.tertiaryLabelColor() if r.time == "now"
                         else AppKit.NSColor.secondaryLabelColor())
         t.setAlignment_(AppKit.NSTextAlignmentRight)
-        t.setFrame_(((0, y + 1), (_TIME_W, 15)))
+        t.setFrame_(((0, y + 1), (_TIME_W, 14)))
         view.addSubview_(t)
 
         head = AppKit.NSTextField.wrappingLabelWithString_(r.headline)
-        head.setFont_(AppKit.NSFont.systemFontOfSize_(13))
-        head.setTextColor_(AppKit.NSColor.labelColor())
+        head.setFont_(AppKit.NSFont.systemFontOfSize_(12))
+        head.setTextColor_(AppKit.NSColor.labelColor().colorWithAlphaComponent_(0.78))
         head.setMaximumNumberOfLines_(3)
         head.cell().setTruncatesLastVisibleLine_(True)
         text_h = head.cell().cellSizeForBounds_(((0, 0), (text_w, 1000)))[1]
@@ -772,9 +772,9 @@ class StatusBarController(NSObject):
         v.addSubview_(self._issue_row)
 
         # "Today", with the date beside it, then the timeline.
-        self._today = _label("Today", 17, AppKit.NSFontWeightSemibold)
+        self._today = _label("Today", 16, AppKit.NSFontWeightSemibold)
         v.addSubview_(self._today)
-        self._date = _label("", 11.5)
+        self._date = _label("", 11)
         self._date.setTextColor_(AppKit.NSColor.tertiaryLabelColor())
         v.addSubview_(self._date)
         rw = _W - 2 * _PAD
@@ -815,7 +815,7 @@ class StatusBarController(NSObject):
         self._today.sizeToFit()
         tw = self._today.frame().size.width
         self._today.setFrameOrigin_((_PAD + 2, y + 4))
-        self._date.setFrame_(((_PAD + tw + 10, y + 10), (_W - tw - 3 * _PAD, 15)))
+        self._date.setFrame_(((_PAD + tw + 8, y + 9), (_W - tw - 3 * _PAD, 15)))
         y += 34
         rw = _W - 2 * _PAD
         if self._timeline_h:

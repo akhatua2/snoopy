@@ -313,6 +313,17 @@ class TestDay:
         heads = [r.headline for r in day.today_rows(conn, T0 + 4500)]
         assert heads == ["Texted Sourabh about x", "Read the doc"]   # rewording refused
 
+    def test_a_row_only_shows_screenshots_of_its_own_app(self, conn):
+        window(conn, T0, "Claude", 300, title="Claude")
+        window(conn, T0 + 300, "Messages", 60, title="Sourabh Daroji")
+        conn.execute("INSERT INTO claude_events (timestamp, session_id, message_type, cwd) "
+                     "VALUES (?, 's', 'user', '/x/snoopy')", (T0 + 10,))
+        frame(conn, T0 + 100, "Claude")
+        frame(conn, T0 + 302, "Messages")       # taken as you switched away
+        by_key = {t.key: t for t in day.build_threads(conn, T0 - 60, T0 + 400)}
+        assert day._frame(conn, [by_key["work:snoopy"]])[0] == T0 + 100
+        assert day._frame(conn, [by_key["chat:Sourabh"]])[0] == T0 + 302
+
     def test_rows_can_be_merged(self, conn):
         window(conn, T0, "Messages", 120, title="Sourabh Daroji")
         window(conn, T0 + 3000, "Messages", 120, title="Rahul Vasanth")
