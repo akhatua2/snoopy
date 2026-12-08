@@ -9,7 +9,8 @@ by message content to avoid redundant storage.
 Timing strategy:
 - Base interval is 2s (cheap NSWorkspace frontmost check).
 - On focus-in: immediate first scrape.
-- While focused: re-scrape every 10s (AX walk is heavier).
+- While focused: re-scrape every 2s, so a message sent right before
+  switching chats is still on screen for one read.
 - On focus-out: one final scrape to catch last-second sends/reactions.
 """
 
@@ -29,7 +30,9 @@ from snoopy.redact import redact_values
 log = logging.getLogger(__name__)
 
 _SLACK_BUNDLE = "com.tinyspeck.slackmacgap"
-_REFETCH_S = 10  # seconds between AX scrapes while Slack stays focused
+# Seconds between reads while Slack stays focused. A read takes under a
+# second; reading often catches a message sent just before switching chats.
+_REFETCH_S = 2
 _BACKFILL_KEY = "slack_chat_messages_v2"  # v2: without "APP" / "replied to a thread:" badges
 
 

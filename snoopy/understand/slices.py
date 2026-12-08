@@ -500,6 +500,7 @@ def timeline(conn: sqlite3.Connection, a: float, b: float) -> list[tuple[float, 
         ev.append((s, f"window: {app} | {_clip(title, 70)} — {round(e - s)}s in front, "
                       f"{round(share)}s with your input"))
     earlier: set[tuple] = set()   # threads already given their lead-up
+    idle: bool | None = None      # was this Mac unused around these minutes?
     for ts, app, chat, who, text, mine, sent in _rows(
             conn, "SELECT coalesce(sent_at, timestamp), app, chat, sender, text, from_me,"
                   " sent_at FROM chat_messages WHERE coalesce(sent_at, timestamp) >= ?"
@@ -521,7 +522,14 @@ def timeline(conn: sqlite3.Connection, a: float, b: float) -> list[tuple[float, 
                     (app, chat, a, a - LEADUP_S, LEADUP_N)):
                 ev.append((ets, f"(earlier in this {app} chat, {_hm(ets)}) [{chat}] "
                                 f"{owner if emine else ewho}: {_clip(etext, 200)}"))
-        ev.append((ts, f"{app} chat [{chat}] {owner if mine else who}: {_clip(text, 200)}"))
+        where = ""
+        if mine:
+            if idle is None:
+                idle = presence.measure(conn, a, b).input_s < presence.MIN_INPUT_S
+            if idle:   # found later on screen; the Mac wasn't in use when it went
+                where = " (sent from another device, this Mac wasn't in use then)"
+        ev.append((ts, f"{app} chat [{chat}] {owner if mine else who}{where}: "
+                       f"{_clip(text, 200)}"))
     for ts, contact, mine, text, chat in _rows(
             conn, "SELECT timestamp, contact, is_from_me, content_preview, chat_name"
                   " FROM message_events WHERE timestamp >= ? AND timestamp < ?", (a, b)):
@@ -786,10 +794,40 @@ def enqueue(conn: sqlite3.Connection, now: float) -> int:
         (now - RECHECK_S,)).fetchall()
         if (st == "empty" and any(has_activity(conn, a, a + SLICE_S)))
         or (st == "away" and not presence.skip(conn, a))]
+    reopened += _late_messages(conn, first)
     conn.executemany("UPDATE slices SET state = 'pending', next_try = 0 WHERE start = ?",
                      reopened)
     conn.commit()
     return len(new) + len(reopened)
+
+
+LATE_S = 120   # a message stored this long after it was sent was found late
+
+
+def _late_messages(conn: sqlite3.Connection, first: float) -> list[tuple[float]]:
+    """Slices already read that a message of the owner's, found only later
+    (a chat opened again, or one sent from a phone), belongs to. Each
+    message is looked at once: a mark in schema_meta keeps the last row."""
+    row = conn.execute("SELECT value FROM schema_meta WHERE key = 'slices_late_chat'").fetchone()
+    if row is None:   # first run: start from now, the past was fixed by hand
+        top = conn.execute("SELECT MAX(id) FROM chat_messages").fetchone()[0] or 0
+        conn.execute("INSERT OR REPLACE INTO schema_meta (key, value) VALUES"
+                     " ('slices_late_chat', ?)", (str(top),))
+        return []
+    mark = int(row[0])
+    rows = conn.execute(
+        "SELECT id, sent_at FROM chat_messages WHERE id > ? AND from_me = 1"
+        " AND sent_at IS NOT NULL AND timestamp - sent_at > ? AND sent_at >= ?",
+        (mark, LATE_S, first)).fetchall()
+    top = conn.execute("SELECT MAX(id) FROM chat_messages").fetchone()[0] or mark
+    conn.execute("UPDATE schema_meta SET value = ? WHERE key = 'slices_late_chat'", (str(top),))
+    starts = {floor(sent) for _id, sent in rows}
+    if not starts:
+        return []
+    marks = ",".join("?" * len(starts))
+    return [(a,) for (a,) in conn.execute(
+        f"SELECT start FROM slices WHERE state != 'pending' AND start IN ({marks})",
+        sorted(starts))]
 
 
 def next_slice(conn: sqlite3.Connection, now: float) -> float | None:

@@ -211,3 +211,33 @@ class TestStory:
         s = story.build(its, raw, DAY.isoformat(), T0)
         assert [r.title for r in s.rows] == ["Daniel"]
         assert s.rows[0].people == ["Daniel"]
+
+
+def chat(conn, seen, sent, text="ok", mine=1):
+    conn.execute("INSERT INTO chat_messages (timestamp, app, chat, sender, text, sent_at,"
+                 " from_me, key) VALUES (?, 'slack', 'Dan (DM) (LTI)', 'Arpan', ?, ?, ?, ?)",
+                 (seen, text, sent, mine, f"k{seen}{sent}{text}"))
+
+
+def test_late_message_rereads_done_slice(conn):
+    now = T0 + 3600
+    slices.enqueue(conn, now)                       # sets the mark
+    conn.execute("UPDATE slices SET state = 'done'")
+    chat(conn, seen=now, sent=T0 + 10 * 60 + 30)    # read an hour after it went
+    chat(conn, seen=T0 + 20 * 60 + 5, sent=T0 + 20 * 60)   # read right away
+    slices.enqueue(conn, now)
+    pending = [a for (a,) in conn.execute("SELECT start FROM slices WHERE state = 'pending'")]
+    assert pending == [T0 + 10 * 60]
+    conn.execute("UPDATE slices SET state = 'done'")
+    slices.enqueue(conn, now)                       # each message is looked at once
+    assert conn.execute("SELECT COUNT(*) FROM slices WHERE state = 'pending'").fetchone()[0] == 0
+
+
+def test_message_sent_while_mac_idle_is_from_another_device(conn):
+    chat(conn, seen=T0 + 3600, sent=T0 + 60, text="on my way")
+    lines = [t for _, t in slices.timeline(conn, T0, T0 + 300)]
+    assert any("another device" in t and "on my way" in t for t in lines)
+    window(conn, T0 + 300, "Slack", 200)
+    chat(conn, seen=T0 + 3600, sent=T0 + 360, text="typed here")
+    lines = [t for _, t in slices.timeline(conn, T0 + 300, T0 + 600)]
+    assert not any("another device" in t for t in lines)
