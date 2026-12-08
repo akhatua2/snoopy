@@ -132,11 +132,12 @@ h4 .x{margin-left:auto;color:var(--t4);font:500 13px var(--r);padding-left:8px}
 .strip i{position:relative;width:70px;height:44px;border-radius:5px;background:#111 center/cover;box-shadow:0 0 0 .5px rgba(255,255,255,.13)}
 .strip i.sel{box-shadow:0 0 0 2px var(--sky)}
 .items{list-style:none;display:flex;flex-direction:column;gap:6px}
-.items li{display:grid;grid-template-columns:15px 1fr auto;column-gap:8px;font:13px/1.45 var(--r);color:var(--t1)}
+.items li{display:grid;grid-template-columns:35px 1fr auto;column-gap:8px;font:13px/1.45 var(--r);color:var(--t1)}
 .items li>img,.items li>.noic{width:15px;height:15px;margin-top:2px}
-.ics{position:relative;width:15px;height:15px;margin-top:2px}
-.ics>img{width:15px;height:15px;display:block}
-.ics>.ic2{position:absolute;right:-6px;bottom:-5px;width:11px;height:11px;border-radius:3px;box-shadow:0 0 0 1.5px var(--bg,#1c1c1e)}
+.ics{display:flex;flex-direction:row-reverse;justify-content:flex-start;margin-top:2px}
+.ics>img{width:15px;height:15px;display:block;position:relative;filter:drop-shadow(0 .5px 1px rgba(0,0,0,.45))}
+.ics>img+img{margin-right:-5px}
+.ics>img:nth-child(1){z-index:3}.ics>img:nth-child(2){z-index:2}.ics>img:nth-child(3){z-index:1}
 .items li.bg{color:var(--t3)}
 .items .m{font:11.5px/19px var(--r);color:var(--t4);white-space:nowrap}
 .low{padding:2px 4px 40px 0}
@@ -567,11 +568,11 @@ function evLine(ts, t) {
   return row("", t);
 }
 
-// An item done across two apps (a ticket in Chrome sent in Messages) shows both, the second tucked under the first.
+// An item done across several apps (a ticket in Chrome sent in Messages) shows them overlapping, the main one in front.
 function appIcons(apps) {
   if (!apps[0]) return `<span class="noic"></span>`;
-  const two = apps.slice(1).find(a => a !== apps[0]);
-  return `<span class="ics"><img data-app="${esc(apps[0])}" data-alt="${esc(apps.slice(1).join("|"))}">${two ? `<img class="ic2" data-app="${esc(two)}" data-solo="1">` : ""}</span>`;
+  const more = [...new Set(apps.slice(1))].filter(a => a !== apps[0]).slice(0, 2);
+  return `<span class="ics"><img data-app="${esc(apps[0])}" data-alt="${esc(apps.slice(1).join("|"))}">${more.map(a => `<img data-app="${esc(a)}" data-solo="1">`).join("")}</span>`;
 }
 function itemLi(it, when) {
   const open = S.openEv.has(it.id), logs = it.logs || [];
