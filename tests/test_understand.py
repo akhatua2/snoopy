@@ -611,3 +611,10 @@ def test_glances_dont_move_a_row_to_later(conn):
                   json.dumps([k for k, _s in keys(conn, T0 + 7 * 3600)]), T0))
     (row,) = day.rows_for(conn, dt.date.fromtimestamp(T0), T0 + 7 * 3600)
     assert row.last_on == pytest.approx(T0 + 300, abs=5)
+
+
+def test_checking_mail_every_hour_isnt_one_all_day_thread(conn):
+    window(conn, T0, "Mail", 300, title="Inbox")              # a real visit
+    for i in range(1, 6):
+        window(conn, T0 + i * 45 * 60, "Mail", 6, title="Inbox")  # quick checks
+    assert [(k, round(s)) for k, s in keys(conn, T0 + 5 * 3600)] == [("app:Mail", 300)]

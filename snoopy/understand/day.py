@@ -44,6 +44,7 @@ GLANCE_S = 20               # a stretch shorter than this is flipping past
 MEETING_MIN_S = 5 * 60      # less than this on a call page isn't a meeting
 ERRAND_ASK_S = 3 * 60       # an errand starts this soon after their message
 SITTING_GAP_S = 60 * 60     # a chat quiet this long starts a new sitting
+APP_SITTING_GAP_S = 15 * 60  # ...and an app with no subject (Mail), this long
 GROUP_DM_GAP_S = 15 * 60    # a DM this close to a group chat is the same talk
 THIN_CHAT_S = 3 * 60        # a sitting under this, with few lines, is just
 THIN_CHAT_LINES = 6         # ...catching up
@@ -857,7 +858,8 @@ def _sittings(eps: list[Episode]) -> dict[int, str]:
     """Chats (and apps with no subject of their own, like Mail) split into
     sittings: after SITTING_GAP_S of quiet, the same person is a new thread
     ("chat:Sourabh@15:47"), so the afternoon's talk can go with what it was
-    about. The first sitting keeps the plain key, so
+    about. An app is new after APP_SITTING_GAP_S: checking Mail every hour
+    is many short visits, not one all-day thread. The first sitting keeps the plain key, so
     keys already on the timeline don't change. Side trips follow their host."""
     out: dict[int, str] = {}
     current: dict[str, str] = {}
@@ -869,7 +871,8 @@ def _sittings(eps: list[Episode]) -> dict[int, str]:
         if e.detours_into:
             out[id(e)] = current.get(key, key)
             continue
-        if key in last_end and e.start - last_end[key] > SITTING_GAP_S:
+        gap = SITTING_GAP_S if key.startswith("chat:") else APP_SITTING_GAP_S
+        if key in last_end and e.start - last_end[key] > gap:
             current[key] = f"{key}@{dt.datetime.fromtimestamp(e.start):%H:%M}"
         current.setdefault(key, key)
         last_end[key] = max(last_end.get(key, 0.0), e.end)
