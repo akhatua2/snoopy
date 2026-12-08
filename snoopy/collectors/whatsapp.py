@@ -13,10 +13,15 @@ Timing strategy:
   re-scrape at once when it changes, so the log knows which chat was open
   when; otherwise re-scrape every 10s (the full AX walk is heavier).
 - On focus-out: one final scrape to catch last-second activity.
+
+Messages themselves come from WhatsApp's own store (whatsapp_db) whenever
+it can be read, phone messages included; the screen's copies are then
+used only for what was on screen when.
 """
 
 import json
 import logging
+import sqlite3
 import subprocess
 import time
 
@@ -24,7 +29,7 @@ from AppKit import NSWorkspace
 
 import snoopy.config as config
 from snoopy.buffer import Event
-from snoopy.collectors import chats, permissions
+from snoopy.collectors import chats, permissions, whatsapp_db
 from snoopy.collectors.base import BaseCollector
 from snoopy.redact import redact_values
 
@@ -33,6 +38,10 @@ log = logging.getLogger(__name__)
 _WHATSAPP_BUNDLE = "net.whatsapp.WhatsApp"
 _REFETCH_S = 10
 _BACKFILL_KEY = "whatsapp_chat_messages_v1"
+_STORE_KEY = "whatsapp_store_v1"        # screen copies replaced by the store's
+_MARK_KEY = "whatsapp_store_pk"         # last store row read
+_SYNC_S = 20
+_RECENT_S = 2 * 86400   # older messages arriving later are history syncs
 
 
 def _whatsapp_is_frontmost() -> bool:
@@ -73,8 +82,65 @@ class WhatsAppCollector(BaseCollector):
         self._was_frontmost: bool = False
         self._last_fetch_ts: float = 0
         self._last_chat: str = ""
-        if not self.db.exists("SELECT 1 FROM schema_meta WHERE key = ?", (_BACKFILL_KEY,)):
+        self._store: sqlite3.Connection | None = None
+        self._next_sync: float = 0
+        self._open_store()
+        if self._store is None and not self.db.exists(
+                "SELECT 1 FROM schema_meta WHERE key = ?", (_BACKFILL_KEY,)):
             self._backfill()
+        if self._store is not None and not self.db.exists(
+                "SELECT 1 FROM schema_meta WHERE key = ?", (_STORE_KEY,)):
+            self._switch_to_store()
+
+    def _open_store(self) -> None:
+        if not whatsapp_db.STORE.exists():
+            return  # WhatsApp isn't installed, or never signed in
+        try:
+            self._store = whatsapp_db.open_store()
+        except sqlite3.Error as e:
+            log.debug("[whatsapp] store unreadable: %s", e)
+            self._store = None
+        permissions.note("Full Disk Access", "WhatsApp", self._store is not None)
+
+    def _set_meta(self, key: str, value) -> None:
+        self.db.executemany("INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)",
+                            [(key, str(value))])
+
+    def _switch_to_store(self) -> None:
+        """Once: the messages read off the screen give way to the store's,
+        from when Snoopy first watched WhatsApp. Low slices of the last week
+        that gain a message (one sent on the phone) are read again."""
+        top = whatsapp_db.last_pk(self._store)
+        first = self.db.query("SELECT MIN(timestamp) FROM whatsapp_events")[0][0] or time.time()
+        events, _ = whatsapp_db.messages(self._store, 0, first)
+        had = set(self.db.query("SELECT chat, text FROM chat_messages WHERE app = 'whatsapp'"))
+        self.db.executemany("DELETE FROM chat_messages WHERE app = ?", [("whatsapp",)])
+        self.db.batch_insert("chat_messages", chats.COLUMNS,
+                             [redact_values(ev.values) for ev in events])
+        week = time.time() - 7 * 86400
+        starts = sorted({float(int(v[5] // 300 * 300)) for v in (ev.values for ev in events)
+                         if v[5] >= week and (v[2], v[4]) not in had})
+        self.db.executemany("UPDATE slices SET state = 'pending', next_try = 0"
+                            " WHERE start = ? AND state = 'done'", [(a,) for a in starts])
+        self._set_meta(_MARK_KEY, top)
+        self._set_meta(_STORE_KEY, time.time())
+        log.info("[whatsapp] %d messages from the store replace %d read off the screen;"
+                 " %d slices to read again", len(events), len(had), len(starts))
+
+    def _sync(self, now: float) -> None:
+        """New rows in the store since the last look."""
+        self._next_sync = now + _SYNC_S
+        row = self.db.query("SELECT value FROM schema_meta WHERE key = ?", (_MARK_KEY,))
+        mark = int(row[0][0]) if row else whatsapp_db.last_pk(self._store)
+        try:
+            events, top = whatsapp_db.messages(self._store, mark, now - _RECENT_S, seen=now)
+        except sqlite3.Error as e:
+            log.debug("[whatsapp] store read failed: %s", e)
+            self._open_store()
+            return
+        self.buffer.push_many(events)
+        if top != mark or not row:
+            self._set_meta(_MARK_KEY, top)
 
     def _backfill(self) -> None:
         """Store each message of the snapshots taken before chat_messages
@@ -106,7 +172,8 @@ class WhatsAppCollector(BaseCollector):
         self._last_snapshot_key = key
 
         seen = time.time()
-        self.buffer.push_many(chats.whatsapp_messages(data, seen))
+        if self._store is None:
+            self.buffer.push_many(chats.whatsapp_messages(data, seen))
         self.buffer.push(Event(
             table="whatsapp_events",
             columns=[
@@ -123,6 +190,8 @@ class WhatsAppCollector(BaseCollector):
         ))
 
     def collect(self) -> None:
+        if self._store is not None and time.time() >= self._next_sync:
+            self._sync(time.time())
         focused = _whatsapp_is_frontmost()
 
         if not focused:

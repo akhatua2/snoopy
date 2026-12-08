@@ -277,6 +277,14 @@ def mail_on_screen(conn: sqlite3.Connection, subject: str | None,
     return total, looks
 
 
+def _in_front(conn, app: str, a: float, b: float) -> bool:
+    """Whether a window of ``app`` was in front at some point in [a, b]."""
+    return bool(_rows(conn, "SELECT 1 FROM window_events WHERE timestamp <= ?"
+                            " AND timestamp + duration_s >= ?"
+                            " AND replace(app_name, char(8206), '') = ? LIMIT 1",
+                      (b, a, app)))
+
+
 def _day_shifted(conn, app, chat, who, text, sent: float) -> bool:
     """The same message stored again a whole number of days later. Slack
     labels times "Yesterday at 5:51 PM", and a label read after midnight but
@@ -543,6 +551,11 @@ def timeline(conn: sqlite3.Connection, a: float, b: float,
                 and presence.measure(conn, sent - 120, sent + 15).input_s
                 < presence.MIN_INPUT_S):
             where = " (sent from another device, this Mac wasn't in use then)"
+        # WhatsApp's store has every message to the second: one of the
+        # owner's sent while WhatsApp wasn't in front went from the phone.
+        elif device_note and mine and sent is not None and app == "whatsapp" \
+                and not _in_front(conn, "WhatsApp", sent - 90, sent + 5):
+            where = " (sent from another device, WhatsApp wasn't open on this Mac)"
         ev.append((ts, f"{app} chat [{chat}] {owner if mine else who}{where}: "
                        f"{_clip(text, 200)}"))
     for ts, contact, mine, text, chat in _rows(

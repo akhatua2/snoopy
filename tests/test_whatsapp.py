@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from snoopy.collectors.whatsapp import (
@@ -15,7 +16,8 @@ def _make_collector():
     buf = MagicMock()
     db = MagicMock()
     c = WhatsAppCollector(buf, db)
-    c.setup()
+    with patch("snoopy.collectors.whatsapp_db.STORE", Path("/nonexistent/ChatStorage.sqlite")):
+        c.setup()
     return c, buf
 
 

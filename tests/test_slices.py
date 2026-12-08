@@ -266,3 +266,16 @@ def test_reread_keeps_item_ids(conn):
     new = [it(0, [[T0 + 2, "b"]]), it(1, [[T0 + 9, "new"]])]
     got = slices._keep_ids(old, new, T0)
     assert [g.id for g in got] == [f"{int(T0)}:1", f"{int(T0)}:2"]
+
+
+def test_whatsapp_reply_with_whatsapp_closed_is_from_another_device(conn):
+    def wa(sent, text):
+        conn.execute("INSERT INTO chat_messages (timestamp, app, chat, sender, text, sent_at,"
+                     " from_me, key) VALUES (?, 'whatsapp', 'Mom', 'You', ?, ?, 1, ?)",
+                     (sent + 1, text, sent, f"w{sent}"))
+    wa(T0 + 60, "on my way")                        # found at once, WhatsApp not in front
+    window(conn, T0 + 300, "‎WhatsApp", 200)
+    wa(T0 + 360, "typed here")
+    lines = [t for _, t in slices.timeline(conn, T0, T0 + 600)]
+    assert any("another device" in t and "on my way" in t for t in lines)
+    assert not any("another device" in t and "typed here" in t for t in lines)

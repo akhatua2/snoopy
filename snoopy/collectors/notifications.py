@@ -77,6 +77,9 @@ class NotificationCollector(BaseCollector):
     interval = config.NOTIFICATION_INTERVAL
 
     def setup(self) -> None:
+        # Rows stored before _event_ts kept future fire dates: drop them.
+        self.db.executemany("DELETE FROM notification_events WHERE timestamp > ?",
+                            [(time.time() + 300,)])
         saved = self.get_watermark()
         self._seen: list[str] | None = None
         self._legacy_last_id: int | None = None
