@@ -255,6 +255,35 @@ def whatsapp_messages(data: dict, seen: float) -> list[Event]:
     return out
 
 
+# ── Discord (from its accessibility tree) ──────────────────────────────
+# Each message is titled "<sender> , <text> , <time>" and carries its full
+# date ("Wednesday, December 2, 2026 at 8:11 PM").
+
+
+def discord_messages(data: dict, seen: float) -> list[Event]:
+    """The messages of one Discord snapshot (the chat that's open)."""
+    chat = re.sub(r"\s+-\s+Discord$", "", (data.get("window") or "").strip())
+    chat = chat or data.get("chat", "")
+    owner = (data.get("owner") or "").strip()
+    out = []
+    for m in data.get("messages", []):
+        parts = (m.get("title") or "").split(" , ")
+        if len(parts) < 3 or not chat:
+            continue
+        sender, words = parts[0].strip(), " , ".join(parts[1:-1]).strip()
+        try:
+            sent = dt.datetime.strptime(m.get("when", ""), "%A, %B %d, %Y at %I:%M %p").timestamp()
+        except ValueError:
+            continue
+        if not sender or not words:
+            continue
+        ev = message("discord", chat, sender, words, seen, _not_ahead(sent, seen))
+        if owner and sender == owner:
+            ev = Event(ev.table, ev.columns, ev.values[:6] + (1,) + ev.values[7:])
+        out.append(ev)
+    return out
+
+
 # ── Instagram DMs (from the page Chrome shows) ───────────────────────
 # After "Conversation information" the thread reads as time headers
 # ("1:54 PM", "Mon 3:10 PM", "Oct 31, 2026, 3:56 PM"), each message's

@@ -22,6 +22,7 @@ from snoopy.collectors.browser import BrowserCollector
 from snoopy.collectors.calendar import CalendarCollector
 from snoopy.collectors.claude import ClaudeCollector
 from snoopy.collectors.clipboard import ClipboardCollector
+from snoopy.collectors.discord import DiscordCollector
 from snoopy.collectors.dock import DockCollector
 from snoopy.collectors.filesystem import FilesystemCollector
 from snoopy.collectors.git import GitCollector
@@ -79,6 +80,7 @@ ALL_COLLECTORS = [
     ZoomCollector,
     SlackCollector,
     WhatsAppCollector,
+    DiscordCollector,
     PageContentCollector,
     PlayingCollector,
     DockCollector,

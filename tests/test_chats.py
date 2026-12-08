@@ -177,3 +177,16 @@ def test_a_last_reply_label_alone_is_no_message():
     from snoopy.collectors.chats import clean_slack_text
     assert clean_slack_text("Last reply 2 days ago") == ""
     assert clean_slack_text("see you\nLast reply just now") == "see you"
+
+
+def test_discord_messages_say_who_what_and_when():
+    from snoopy.collectors.chats import discord_messages
+    data = {"window": "@Zed - Discord", "owner": "Kugel", "messages": [
+        {"title": "Zed , hi , there , 7:18 PM", "when": "Saturday, November 2, 2024 at 7:18 PM"},
+        {"title": "Kugel , hey , 7:19 PM", "when": "Saturday, November 2, 2024 at 7:19 PM"},
+        {"title": "broken", "when": ""}]}
+    rows = [dict(zip(e.columns, e.values)) for e in discord_messages(data, 1.8e9)]
+    assert [(r["chat"], r["sender"], r["text"], r["from_me"]) for r in rows] == [
+        ("@Zed", "Zed", "hi , there", 0), ("@Zed", "Kugel", "hey", 1)]
+    import datetime as dt
+    assert dt.datetime.fromtimestamp(rows[0]["sent_at"]) == dt.datetime(2024, 11, 2, 19, 18)

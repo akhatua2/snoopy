@@ -70,6 +70,7 @@ SLACK_INTERVAL = 2          # NSWorkspace check (cheap); AX read every 2s while 
 SLACK_HELPER = Path(__file__).resolve().parent.parent / "helpers" / "slack_helper"
 WHATSAPP_INTERVAL = 2
 WHATSAPP_HELPER = Path(__file__).resolve().parent.parent / "helpers" / "whatsapp_helper"
+DISCORD_HELPER = Path(__file__).resolve().parent.parent / "helpers" / "discord_helper"
 PAGECONTENT_INTERVAL = 2
 PAGECONTENT_DEEP_REFETCH_S = 5
 PAGECONTENT_DEEP_DOMAINS = frozenset({

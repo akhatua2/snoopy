@@ -25,6 +25,7 @@ durations, and context. The data never leaves your machine.
 | WhatsApp chats | Accessibility (Catalyst AX tree) | `whatsapp_events` | 2s |
 | WhatsApp messages | WhatsApp's `ChatStorage.sqlite` (phone included) | `chat_messages` | 20s |
 | Slack messages | Accessibility (Electron AX tree) | `slack_events` | 2s |
+| Discord messages | Accessibility (Electron AX tree) | `chat_messages` | 10s |
 | Email metadata | Mail.app Envelope Index | `mail_events` | 60s |
 | Notifications | macOS notification center | `notification_events` | 30s |
 | Zoom meetings | Quartz + Accessibility | `zoom_events` | 5m |
