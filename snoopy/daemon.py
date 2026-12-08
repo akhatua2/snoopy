@@ -224,7 +224,7 @@ class Daemon:
     def _run_flush_loop(self) -> None:
         last_heartbeat = time.time()
         last_health_check = 0.0
-        stale_last_seen: set[str] = set()
+        stale_last_seen = self.db.stale_collectors()  # already warned about
         while self._running:
             time.sleep(BUFFER_FLUSH_INTERVAL)
             if self.buffer:

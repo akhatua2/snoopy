@@ -1,6 +1,7 @@
 """Screen capture: trigger policy, private-window detection and masking math,
 and pruning. No screen or permissions needed."""
 
+import sys
 import time
 
 import pytest
@@ -409,3 +410,32 @@ class TestCollectorHelpers:
         assert all(left[2:])
         assert sorted(p.name for p in day.iterdir()) == ["2.heic", "3.heic"]
         db.close()
+
+
+def test_window_query_separates_fields_with_a_real_tab():
+    """Inside `tell application "Google Chrome"`, `tab` is a browser tab, not
+    the character: the query printed the word "tab", no window matched, and
+    every Chrome window counted as private."""
+    import re
+
+    from snoopy.screen import privacy
+
+    inside = privacy._SCRIPT.split("tell application", 1)[1]
+    assert not re.search(r"&\s*tab\s*&", inside)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="needs osascript")
+def test_window_query_parses_from_a_real_browser():
+    import subprocess
+
+    from snoopy.screen import privacy
+
+    running = subprocess.run(["pgrep", "-x", "Google Chrome"], capture_output=True)
+    if running.returncode != 0:
+        pytest.skip("Chrome isn't running")
+    listing = privacy._ask_browser("com.google.Chrome")
+    if listing is None:
+        pytest.skip("no Automation access to Chrome here")
+    raw = subprocess.run(["osascript", "-e", 'tell application id "com.google.Chrome" '
+                          "to count windows"], capture_output=True, text=True)
+    assert len(listing) == int(raw.stdout.strip() or 0)
