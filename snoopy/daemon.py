@@ -37,7 +37,6 @@ from snoopy.collectors.shell import ShellCollector
 from snoopy.collectors.slack import SlackCollector
 from snoopy.collectors.system import SystemCollector
 from snoopy.collectors.whatsapp import WhatsAppCollector
-from snoopy.collectors.wifi import WifiCollector
 from snoopy.collectors.window import WindowCollector
 from snoopy.collectors.zoom import ZoomCollector
 from snoopy.config import (
@@ -61,7 +60,6 @@ ALL_COLLECTORS = [
     BrowserCollector,
     ShellCollector,
     ClaudeCollector,
-    WifiCollector,
     ClipboardCollector,
     NetworkCollector,
     FilesystemCollector,
