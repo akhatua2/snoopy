@@ -5,8 +5,13 @@ whose animation reflects state: recording, starting, thinking (Linus
 training), paused, or needs attention (a collector is erroring or a helper
 binary is missing).
 
-Panel: recording toggle, today's stats, any issue that needs fixing, journal, quit.
-It borrows the app icon's aurora palette, muted.
+Panel: recording toggle, any issue that needs fixing, the Today timeline,
+journal, quit. The timeline is the day as a few rows (see
+snoopy.understand.day): oldest at the top, the one you're in now at the
+bottom, each with its apps, a screenshot when there is one, and a dash per
+hour of today lit by how long you spent on it. It scrolls, with older rows
+fading out under the top edge. The panel borrows the app icon's aurora
+palette, muted.
 """
 
 import os
@@ -16,7 +21,7 @@ import subprocess
 import threading
 import time
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
@@ -36,14 +41,24 @@ _USER_NAME = os.environ.get("SNOOPY_USER_NAME") or os.environ.get("USER") or "yo
 _PLIST_LABEL = "com.snoopy.daemon"
 _PLIST_DST = Path.home() / "Library/LaunchAgents" / f"{_PLIST_LABEL}.plist"
 
-_W = 260
+_W = 340
 _PAD = 14
 _ISSUE_H = 44  # height the issue row adds to the panel
-_PANEL_H = 188
 _RADIUS = 14.0
 _FPS = 12
 _STATS_INTERVAL = 30.0  # refresh while the panel is open
 _ALERT_INTERVAL = 300.0  # background check that drives the "needs attention" cat
+
+# Timeline geometry (points).
+_TIME_W = 38          # right-aligned time column
+_TEXT_X = _TIME_W + 12
+_THUMB = (58, 37)     # every screenshot the same size, two headline lines tall
+_ICON = 18
+_ICON_STEP = 12       # overlapping app icons
+_ROW_GAP = 14
+_TIMELINE_MAX = 290   # taller than this, it scrolls (about three rows and a bit)
+_FADE = 28            # older rows fade out under the top edge
+_FULL_DASH_MIN = 45   # an hour's dash is fully lit at this many minutes
 
 # Tables with a `timestamp` column that are bookkeeping, not captured activity.
 _NOT_EVENTS = {"collector_state", "daemon_health", "oura_daily", "calendar_events"}
@@ -60,7 +75,77 @@ class Stats:
     db_bytes: int | None = None
     problems: tuple[str, ...] = ()  # names of failing collectors / missing helpers
     issue: tuple[str, str, str] | None = None  # (title, detail, fix URL or "")
+    rows: list["TimelineRow"] = field(default_factory=list)
+    rows_ok: bool = False  # False when the rows couldn't be read (keep the old ones)
 
+
+@dataclass
+class TimelineRow:
+    time: str                 # "9:18", or "now"
+    headline: str
+    apps: list[str]
+    minutes: list[float]      # minutes on it in each hour of today
+    frame: str | None         # screenshot path
+    thumb: object = None      # NSImage, made off the main thread
+    back: object = None       # a second screenshot, shown as a card behind
+    now: bool = False
+
+    def key(self):
+        return (self.time, self.headline, tuple(self.apps),
+                tuple(round(m) for m in self.minutes), self.frame, self.back is not None,
+                self.now)
+
+
+_thumbs: dict[str, object] = {}
+
+
+def _thumbnail(path: str | None):
+    """A small NSImage of a screenshot, cached; None if it's gone."""
+    if not path:
+        return None
+    if path in _thumbs:
+        return _thumbs[path]
+    from Quartz import (
+        CGImageGetHeight,
+        CGImageGetWidth,
+        CGImageSourceCreateThumbnailAtIndex,
+        CGImageSourceCreateWithURL,
+        kCGImageSourceCreateThumbnailFromImageAlways,
+        kCGImageSourceCreateThumbnailWithTransform,
+        kCGImageSourceThumbnailMaxPixelSize,
+    )
+
+    img = None
+    src = CGImageSourceCreateWithURL(AppKit.NSURL.fileURLWithPath_(path), None)
+    if src is not None:
+        cg = CGImageSourceCreateThumbnailAtIndex(src, 0, {
+            kCGImageSourceCreateThumbnailFromImageAlways: True,
+            kCGImageSourceCreateThumbnailWithTransform: True,
+            kCGImageSourceThumbnailMaxPixelSize: 240,
+        })
+        if cg is not None:
+            img = AppKit.NSImage.alloc().initWithCGImage_size_(
+                cg, (CGImageGetWidth(cg), CGImageGetHeight(cg)))
+    if len(_thumbs) > 64:
+        _thumbs.clear()
+    _thumbs[path] = img
+    return img
+
+
+def gather_rows(conn: sqlite3.Connection, now: float) -> list[TimelineRow]:
+    """Today's timeline rows, oldest first and the one you're in now last."""
+    from snoopy.understand import day
+
+    rows = day.today_rows(conn, now)
+    cur = day.now_row(rows)
+    rows.sort(key=lambda r: (r is cur, r.start))
+    return [TimelineRow("now" if r is cur else datetime.fromtimestamp(r.start).strftime("%-I:%M"),
+                        r.headline, r.apps, r.minutes, r.frame, _thumbnail(r.frame),
+                        _thumbnail(r.frame_back), r is cur)
+            for r in rows]
+
+
+# Tables with a `timestamp` column
 
 _FDA_URL = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
 
@@ -146,6 +231,12 @@ def gather_stats(db_path: Path, now: float | None = None, counts: bool = True) -
                     (midnight, now + 300),
                 ).fetchone()[0]
             stats.events_today = total
+        try:
+            stats.rows, stats.rows_ok = gather_rows(conn, now), True
+        except Exception:  # noqa: BLE001 - a bad row must not break the panel
+            import logging
+
+            logging.getLogger(__name__).exception("timeline rows failed")
     except sqlite3.Error:
         pass
     finally:
@@ -361,6 +452,226 @@ class _IssueRow(_RowButton):
         self._fix.setStringValue_("Fix" if url else "Log")
 
 
+_INSTAGRAM_SVG = b"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs>
+<linearGradient id="g" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#FEDA75"/>
+<stop offset=".35" stop-color="#FA7E1E"/><stop offset=".6" stop-color="#D62976"/>
+<stop offset="1" stop-color="#4F5BD5"/></linearGradient></defs>
+<rect x="4" y="4" width="56" height="56" rx="15" fill="url(#g)"/>
+<rect x="16" y="16" width="32" height="32" rx="9" fill="none" stroke="#fff" stroke-width="4"/>
+<circle cx="32" cy="32" r="7.5" fill="none" stroke="#fff" stroke-width="4"/>
+<circle cx="41.5" cy="22.5" r="2.4" fill="#fff"/></svg>"""
+
+_icons: dict[str, object] = {}
+
+
+def _app_icon(name: str):
+    """The app's own icon (or a site's, for web apps with no Mac app)."""
+    if name not in _icons:
+        img = None
+        if name == "Instagram":
+            img = AppKit.NSImage.alloc().initWithData_(
+                AppKit.NSData.dataWithBytes_length_(_INSTAGRAM_SVG, len(_INSTAGRAM_SVG)))
+        else:
+            ws = AppKit.NSWorkspace.sharedWorkspace()
+            path = ws.fullPathForApplication_(name)
+            if path:
+                img = ws.iconForFile_(path)
+        _icons[name] = img
+    return _icons[name]
+
+
+class _TimelineView(AppKit.NSView):
+    """The rows, laid out top-down; rebuilt only when they change."""
+
+    def isFlipped(self):
+        return True
+
+
+def _layer_view(frame, rgb=None, alpha=0.0, radius=0.0):
+    view = AppKit.NSView.alloc().initWithFrame_(frame)
+    view.setWantsLayer_(True)
+    if rgb is not None:
+        view.layer().setBackgroundColor_(_cg(rgb, alpha))
+    view.layer().setCornerRadius_(radius)
+    return view
+
+
+_DASH_RGB = (0xD6, 0xD7, 0xDC)
+
+
+def _dash(frame, minutes, live):
+    """One hour of today: dim when nothing happened, brighter the longer you
+    spent on the row's things; the current hour of the "now" row glows."""
+    if live:
+        from Quartz import CABasicAnimation, CAGradientLayer
+
+        view = _layer_view(frame, radius=1.5)
+        g = CAGradientLayer.layer()
+        g.setFrame_(((0, 0), frame[1]))
+        g.setCornerRadius_(1.5)
+        g.setStartPoint_((0.0, 0.5))
+        g.setEndPoint_((1.0, 0.5))
+        g.setColors_([_cg(_AURORA_MINT, 0.95), _cg(_AURORA_SKY, 0.95)])
+        view.layer().addSublayer_(g)
+        if not _reduce_motion():
+            pulse = CABasicAnimation.animationWithKeyPath_("opacity")
+            pulse.setFromValue_(1.0)
+            pulse.setToValue_(0.35)
+            pulse.setDuration_(0.8)
+            pulse.setAutoreverses_(True)
+            pulse.setRepeatCount_(1e9)
+            g.addAnimation_forKey_(pulse, "pulse")
+        return view
+    alpha = 0.08 if minutes <= 0 else 0.2 + 0.7 * min(1.0, minutes / _FULL_DASH_MIN)
+    return _layer_view(frame, _DASH_RGB, alpha, 1.5)
+
+
+def build_timeline(rows: list[TimelineRow], width: float, hour_now: int):
+    """A flipped view with one block per row; returns (view, height)."""
+    view = _TimelineView.alloc().initWithFrame_(((0, 0), (width, 10)))
+    y = 2.0
+    hours = hour_now + 1
+    for r in rows:
+        icons = [i for i in (_app_icon(a) for a in r.apps) if i is not None]
+        stack_w = _ICON + _ICON_STEP * (len(icons) - 1) if icons else 0
+        right_w = _THUMB[0] + 6 if r.thumb is not None else stack_w
+        text_w = width - _TEXT_X - (right_w + 10 if right_w else 0)
+
+        t = _label(r.time, 11, secondary=True)
+        t.setFont_(AppKit.NSFont.monospacedDigitSystemFontOfSize_weight_(11, 0.0))
+        t.setTextColor_(AppKit.NSColor.tertiaryLabelColor() if r.time == "now"
+                        else AppKit.NSColor.secondaryLabelColor())
+        t.setAlignment_(AppKit.NSTextAlignmentRight)
+        t.setFrame_(((0, y + 1), (_TIME_W, 15)))
+        view.addSubview_(t)
+
+        head = AppKit.NSTextField.wrappingLabelWithString_(r.headline)
+        head.setFont_(AppKit.NSFont.systemFontOfSize_(13))
+        head.setTextColor_(AppKit.NSColor.labelColor())
+        head.setMaximumNumberOfLines_(3)
+        head.cell().setTruncatesLastVisibleLine_(True)
+        text_h = head.cell().cellSizeForBounds_(((0, 0), (text_w, 1000)))[1]
+        head.setFrame_(((_TEXT_X, y), (text_w, text_h)))
+        view.addSubview_(head)
+
+        top_h = text_h
+        right = width
+        if r.thumb is not None:
+            x = width - 6 - _THUMB[0]
+            if r.back is not None:  # a card behind, peeking out up and left
+                view.addSubview_(_shot(((x - 4, y - 2), (_THUMB[0] - 4, _THUMB[1] - 4)),
+                                       r.back, 0.55))
+            view.addSubview_(_shot(((x, y + 1), _THUMB), r.thumb, 1.0))
+            top_h = max(top_h, _THUMB[1] + 1)
+            icon_y = y + 1 + _THUMB[1] - _ICON + 6   # on the screenshot's corner
+        else:
+            icon_y = y + 1
+            top_h = max(top_h, _ICON)
+        # Most-used app rightmost and on top.
+        for i in reversed(range(len(icons))):
+            iv = AppKit.NSImageView.alloc().initWithFrame_(
+                ((right - _ICON - i * _ICON_STEP, icon_y), (_ICON, _ICON)))
+            iv.setImage_(icons[i])
+            iv.setImageScaling_(AppKit.NSImageScaleProportionallyUpOrDown)
+            iv.setWantsLayer_(True)
+            iv.setShadow_(_icon_shadow())
+            view.addSubview_(iv)
+        top_h = max(top_h, icon_y - y + _ICON if icons else 0)
+
+        dy = y + top_h + 7
+        n = max(1, hours)
+        dw = (width - _TEXT_X - 2 * (n - 1)) / n
+        for h in range(n):
+            live = r.now and h == hour_now
+            m = r.minutes[h] if h < len(r.minutes) else 0.0
+            view.addSubview_(_dash(((_TEXT_X + h * (dw + 2), dy), (dw, 3)), m, live))
+        y = dy + 3 + _ROW_GAP
+    height = max(y - _ROW_GAP + 4, 10)
+    view.setFrameSize_((width, height))
+    return view, height
+
+
+def _shot(frame, image, alpha):
+    shot = _layer_view(frame, radius=5.0)
+    layer = shot.layer()
+    layer.setContents_(image)
+    layer.setContentsGravity_("resizeAspectFill")
+    layer.setMasksToBounds_(True)
+    layer.setBorderWidth_(0.5)
+    layer.setBorderColor_(_cg((255, 255, 255), 0.15))
+    layer.setOpacity_(alpha)
+    return shot
+
+
+def _icon_shadow():
+    sh = AppKit.NSShadow.alloc().init()
+    sh.setShadowColor_(AppKit.NSColor.blackColor().colorWithAlphaComponent_(0.45))
+    sh.setShadowOffset_((0, -1))
+    sh.setShadowBlurRadius_(2)
+    return sh
+
+
+class _FadingScroll(AppKit.NSScrollView):
+    """Scrolls the timeline; rows scrolled up past the top fade into the
+    panel instead of being cut off by a hard edge."""
+
+    def initWithFrame_(self, frame):
+        self = objc.super(_FadingScroll, self).initWithFrame_(frame)
+        if self is None:
+            return None
+        from Quartz import CAGradientLayer
+
+        self.setDrawsBackground_(False)
+        self.contentView().setDrawsBackground_(False)
+        # No scroll bar: the top fade is the only hint that there's more.
+        self.setHasVerticalScroller_(False)
+        self.setHasHorizontalScroller_(False)
+        self.setWantsLayer_(True)
+        self._mask = CAGradientLayer.layer()
+        self.layer().setMask_(self._mask)
+        self.contentView().setPostsBoundsChangedNotifications_(True)
+        NSNotificationCenter.defaultCenter().addObserver_selector_name_object_(
+            self, "scrolled:", AppKit.NSViewBoundsDidChangeNotification, self.contentView())
+        self._update_mask()
+        return self
+
+    def setFrame_(self, frame):
+        objc.super(_FadingScroll, self).setFrame_(frame)
+        self._update_mask()
+
+    @objc.typedSelector(b"v@:@")
+    def scrolled_(self, _note):
+        self._update_mask()
+
+    def _update_mask(self):
+        from Quartz import CATransaction
+
+        mask = getattr(self, "_mask", None)
+        if mask is None:
+            return
+        w, h = self.frame().size
+        at_top = self.contentView().bounds().origin.y <= 1
+        CATransaction.begin()
+        CATransaction.setDisableActions_(True)
+        mask.setFrame_(((0, 0), (w, h)))
+        # The scroll view is flipped, so the mask's start is its top edge.
+        fade = 0.0 if at_top or h <= 0 else min(0.5, _FADE / h)
+        mask.setColors_([_cg((0, 0, 0), 0.0), _cg((0, 0, 0), 1.0), _cg((0, 0, 0), 1.0)])
+        mask.setLocations_([0.0, fade, 1.0])
+        mask.setStartPoint_((0.5, 0.0))
+        mask.setEndPoint_((0.5, 1.0))
+        CATransaction.commit()
+
+    def scrollToBottom(self):
+        doc = self.documentView()
+        if doc is None:
+            return
+        y = max(0.0, doc.frame().size.height - self.contentView().bounds().size.height)
+        self.contentView().scrollToPoint_((0, y))
+        self.reflectScrolledClipView_(self.contentView())
+        self._update_mask()
+
+
 def _label(text, size, weight=0.0, secondary=False):
     f = AppKit.NSTextField.labelWithString_(text)
     f.setFont_(AppKit.NSFont.systemFontOfSize_weight_(size, weight))
@@ -429,7 +740,7 @@ class StatusBarController(NSObject):
     # ── Layout ──────────────────────────────────────────────────────────
 
     def _build_panel(self):
-        h = _PANEL_H
+        h = 200  # resized by _layout
         self._panel_h = h
         self._panel = _Panel.alloc().initWithRect_(((0, 0), (_W, h)))
         bg = _RoundedVisualView.alloc().initWithFrame_(((0, 0), (_W, h)))
@@ -452,51 +763,37 @@ class StatusBarController(NSObject):
         self._switch.setAction_("onToggleDaemon:")
         v.addSubview_(self._switch)
 
-        # Today's stats: three tiles.
-        gap, top, th = 6, 64, 46
-        tw = (_W - 2 * _PAD - 2 * gap) / 3
-        self._tiles = []
-        for i, caption in enumerate(("events today", "healthy", "on disk")):
-            tile = AppKit.NSView.alloc().initWithFrame_(((_PAD + i * (tw + gap), top), (tw, th)))
-            tile.setWantsLayer_(True)
-            tile.layer().setCornerRadius_(8.0)
-            tile.layer().setBackgroundColor_(
-                AppKit.NSColor.labelColor().colorWithAlphaComponent_(0.06).CGColor()
-            )
-            # Centred in both directions; the tile's own layer is not flipped.
-            value = _label("–", 13, AppKit.NSFontWeightMedium)
-            value.setAlignment_(AppKit.NSTextAlignmentCenter)
-            value.setFrame_(((4, th / 2 + 1), (tw - 8, 17)))
-            cap = _label(caption, 10, secondary=True)
-            cap.setAlignment_(AppKit.NSTextAlignmentCenter)
-            cap.setLineBreakMode_(AppKit.NSLineBreakByClipping)
-            cap.setFrame_(((4, th / 2 - 15), (tw - 8, 14)))
-            tile.addSubview_(value)
-            tile.addSubview_(cap)
-            v.addSubview_(tile)
-            self._tiles.append(value)
-
-        # Issue row (hidden unless something needs attention); views below
-        # it slide down by _ISSUE_H when it shows.
+        # Issue row (hidden unless something needs attention).
         self._issue_row = _IssueRow.alloc().initWithFrame_(
-            ((_PAD, 116), (_W - 2 * _PAD, _ISSUE_H - 6)))
+            ((_PAD, 64), (_W - 2 * _PAD, _ISSUE_H - 6)))
         self._issue_row.setTarget_(self)
         self._issue_row.setAction_("onFixIssue:")
         self._issue_row.setHidden_(True)
         v.addSubview_(self._issue_row)
 
-        v.addSubview_(_separator(120))
-
-
+        # "Today", with the date beside it, then the timeline.
+        self._today = _label("Today", 17, AppKit.NSFontWeightSemibold)
+        v.addSubview_(self._today)
+        self._date = _label("", 11.5)
+        self._date.setTextColor_(AppKit.NSColor.tertiaryLabelColor())
+        v.addSubview_(self._date)
         rw = _W - 2 * _PAD
+        self._scroll = _FadingScroll.alloc().initWithFrame_(((_PAD, 0), (rw, 10)))
+        v.addSubview_(self._scroll)
+        self._empty = _label("Nothing yet today. Rows appear as Snoopy reads your day.", 12,
+                             secondary=True)
+        v.addSubview_(self._empty)
+        self._sep = _separator(0)
+        v.addSubview_(self._sep)
+
         journal = _RowButton.alloc().initWithFrame_title_detail_(
-            ((_PAD, 128), (rw, 24)), "Open journal", ""
+            ((_PAD, 0), (rw, 24)), "Open journal", ""
         )
         journal.setTarget_(self)
         journal.setAction_("onOpenJournal:")
         v.addSubview_(journal)
         quit_row = _RowButton.alloc().initWithFrame_title_detail_(
-            ((_PAD, 154), (rw, 24)), "Quit Snoopy", "⌘Q"
+            ((_PAD, 0), (rw, 24)), "Quit Snoopy", "⌘Q"
         )
         quit_row.setTarget_(self)
         quit_row.setAction_("onQuit:")
@@ -504,12 +801,43 @@ class StatusBarController(NSObject):
         quit_row.setKeyEquivalentModifierMask_(AppKit.NSEventModifierFlagCommand)
         v.addSubview_(quit_row)
 
-        self._content, self._panel_bg = v, bg
-        self._base_frames = [(sub, sub.frame()) for sub in v.subviews()]
+        self._journal_row, self._quit_row = journal, quit_row
+        self._content, self._panel_bg, self._glow = v, bg, bg.subviews()[0]
         self._issue_shown = False
+        self._rows_key = None
+        self._timeline_h = 0.0
+        self._just_opened = False  # scroll to "now" when the panel opens
+        self._layout()
+
+    def _layout(self):
+        """Stack the sections top-down and size the panel to fit."""
+        y = 64 + (_ISSUE_H if self._issue_shown else 0)
+        self._today.sizeToFit()
+        tw = self._today.frame().size.width
+        self._today.setFrameOrigin_((_PAD + 2, y + 4))
+        self._date.setFrame_(((_PAD + tw + 10, y + 10), (_W - tw - 3 * _PAD, 15)))
+        y += 34
+        rw = _W - 2 * _PAD
+        if self._timeline_h:
+            h = min(self._timeline_h, _TIMELINE_MAX)
+            self._scroll.setFrame_(((_PAD, y), (rw, h)))
+            self._scroll.setHidden_(False)
+            self._empty.setHidden_(True)
+        else:
+            h = 20
+            self._scroll.setHidden_(True)
+            self._empty.setHidden_(False)
+            self._empty.setFrame_(((_PAD + 2, y), (rw, 16)))
+        y += h + 8
+        self._sep.setFrame_(((_PAD, y), (rw, 1)))
+        self._journal_row.setFrameOrigin_((_PAD, y + 8))
+        self._quit_row.setFrameOrigin_((_PAD, y + 34))
+        self._panel_h = y + 34 + 24 + 8
+        for view in (self._panel_bg, self._content, self._glow):
+            view.setFrameSize_((_W, self._panel_h))
 
     def _layout_issue(self, issue):
-        """Show/hide the issue row, sliding the rest of the panel to fit."""
+        """Show/hide the issue row; the rest of the panel moves to fit."""
         show = issue is not None
         if show:
             self._issue_row.setIssue_(issue)
@@ -517,13 +845,27 @@ class StatusBarController(NSObject):
             return
         self._issue_shown = show
         self._issue_row.setHidden_(not show)
-        dy = _ISSUE_H if show else 0
-        for sub, ((x, y), size) in self._base_frames:
-            if sub is not self._issue_row and y >= 116:
-                sub.setFrame_(((x, y + dy), size))
-        self._panel_h = _PANEL_H + dy
-        for view in (self._panel_bg, self._content):
-            view.setFrameSize_((_W, self._panel_h))
+        self._layout()
+
+    def _update_timeline(self, rows, scroll_to_bottom=False):
+        key = (datetime.now().hour, tuple(r.key() for r in rows))
+        if key != self._rows_key:
+            self._rows_key = key
+            view, h = build_timeline(rows, _W - 2 * _PAD, datetime.now().hour)
+            at_bottom = self._is_at_bottom()
+            self._scroll.setDocumentView_(view)
+            self._timeline_h = h if rows else 0.0
+            self._layout()
+            scroll_to_bottom = scroll_to_bottom or at_bottom
+        if scroll_to_bottom:
+            self._scroll.scrollToBottom()
+
+    def _is_at_bottom(self):
+        doc = self._scroll.documentView()
+        if doc is None:
+            return True
+        clip = self._scroll.contentView().bounds()
+        return clip.origin.y + clip.size.height >= doc.frame().size.height - 2
 
     # ── State and animation ─────────────────────────────────────────────
 
@@ -581,14 +923,11 @@ class StatusBarController(NSObject):
         self._status.setStringValue_(text)
         self._layout_issue(s.issue if self._running and self._problems else None)
 
-        events, healthy, stored = self._tiles
-        events.setStringValue_("–" if s.events_today is None else f"{s.events_today:,}")
-        healthy.setStringValue_(
-            "–" if s.collectors_total is None else f"{s.collectors_ok}/{s.collectors_total}"
-        )
-        stored.setStringValue_("–" if s.db_bytes is None else format_bytes(s.db_bytes))
+        self._date.setStringValue_(f"{datetime.now():%A, %-d %B}")
+        if s.rows_ok:
+            self._update_timeline(s.rows, scroll_to_bottom=self._just_opened)
 
-    def _refresh_stats_async(self, counts=True):
+    def _refresh_stats_async(self, counts=False):
         def work():
             stats = gather_stats(_db_path(), counts=counts)
             self.performSelectorOnMainThread_withObject_waitUntilDone_(
@@ -606,6 +945,7 @@ class StatusBarController(NSObject):
         if self._panel.isVisible():
             self._update_header()
             self._place_panel()
+            self._just_opened = False
 
     def _update_training_ui(self):
         # Training has no panel UI for now; the cat still thinks while it runs.
@@ -616,6 +956,7 @@ class StatusBarController(NSObject):
     # ── Show / hide ─────────────────────────────────────────────────────
 
     def _show(self):
+        self._just_opened = True
         self._running = _is_running()
         self._update_training_ui()
         self._update_header()
