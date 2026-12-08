@@ -61,6 +61,8 @@ def main() -> None:
     if provider is None:
         raise SystemExit("no OPENAI_API_KEY")
     provider.tier = args.tier
+    if args.tier == "default":
+        provider.timeout_s = 60.0  # flex can queue for minutes; default answers in seconds
     from snoopy.screen.sck import jpeg_bytes
     lock = threading.Lock()  # PyObjC loads Quartz lazily; keep image work on one thread at a time
 

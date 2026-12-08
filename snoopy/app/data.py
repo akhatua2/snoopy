@@ -75,6 +75,9 @@ def day(conn: sqlite3.Connection, date: str, now: float) -> dict:
         for st in row["stretches"]:
             st["slices"] = _slices(conn, [items[i] for i in st["items"] if i in items])
         out["rows"].append(row)
+    # By your last real stay on each, like the menu-bar panel: what you're on
+    # now ends the day, and a morning glance doesn't pull a row to the top.
+    out["rows"].sort(key=lambda r: r.get("last") or r.get("end") or 0)
     out["builtAt"] = s["built_at"]
     return out
 

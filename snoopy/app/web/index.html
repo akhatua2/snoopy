@@ -311,10 +311,10 @@ function render() {
   h += `<div class="tl${side ? "" : " noside"}"><span></span><span></span><span></span><div class="colh">${side ? "Alongside" : ""}</div>`;
   const now = Date.now() / 1000;
   d.rows.forEach((r, ri) => {
-    const live = d.isToday && now - r.end < 15 * 60;
+    const live = d.isToday && ri === d.rows.length - 1 && now - r.end < 15 * 60;
     const open = isOpen(ri);
     const cls = ["n", ri === 0 ? "first" : "", ri === d.rows.length - 1 ? "last" : ""].join(" ");
-    h += `<div class="${cls}" data-row="${ri}"><div class="t${live ? " live" : ""}">${hm(r.start)}</div><div class="r"><i class="${live ? "live" : r.minutes >= 60 ? "big" : ""}"></i></div><div class="c">
+    h += `<div class="${cls}" data-row="${ri}"><div class="t${live ? " live" : ""}">${hm(r.last || r.start)}</div><div class="r"><i class="${live ? "live" : r.minutes >= 60 ? "big" : ""}"></i></div><div class="c">
       <h4 class="hd" data-toggle="${ri}"><span class="tt">${esc(r.title)}</span><small class="${live ? "live" : ""}">${hm(r.start)} – ${live ? "now" : hm(r.end)}</small><span class="x">${open ? "⌄" : "›"}</span></h4>
       ${r.summary ? `<div class="d">${esc(r.summary)}</div>` : ""}
       ${!open ? people(r) + (r.people.length ? "" : thumbs(r.frames, r.apps[0])) : stretches(r, ri, live)}
@@ -374,14 +374,28 @@ function placeAlongside() {
   const rows = [...document.querySelectorAll(".tl > .n")];
   const top = ts => {
     let best = rows[0];
-    for (const el of rows) { const r = S.day.rows[+el.dataset.row]; if (r && r.start <= ts) best = el; }
+    for (const el of rows) { const r = S.day.rows[+el.dataset.row]; if (r && (r.last || r.start) <= ts) best = el; }
     return best.querySelector(".c").getBoundingClientRect().top - col.getBoundingClientRect().top;
   };
   if (S.zoom === "low") { col.innerHTML = ""; return; }
-  col.innerHTML = S.day.alongside.map(a => {
-    const y = top(a.start), y2 = Math.max(top(a.end) + 60, y + 90);
-    return `<div class="band" style="top:${y}px;height:${Math.min(y2 - y, tl.height - y)}px"><b>${a.apps[0] ? `<img data-app="${esc(a.apps[0])}">` : ""}${esc(a.title)}</b>${a.summary ? `<span>${esc(a.summary)}</span>` : ""}<span>${hm(a.start)} – ${hm(a.end)}</span></div>`;
+  // Shows that start within the same row would sit on top of each other:
+  // stack them, each starting below the one before.
+  let floor = -Infinity;
+  const placed = [...S.day.alongside].sort((p, q) => p.start - q.start).map(a => {
+    const y = Math.max(top(a.start), floor), h = Math.max(top(a.end) + 60 - y, 90);
+    floor = y + h + 10;
+    return {a, y, h};
+  });
+  col.innerHTML = placed.map(({a, y, h}) => {
+    return `<div class="band" style="top:${y}px;min-height:${h}px"><b>${a.apps[0] ? `<img data-app="${esc(a.apps[0])}">` : ""}${esc(a.title)}</b>${a.summary ? `<span>${esc(a.summary)}</span>` : ""}<span>${hm(a.start)} – ${hm(a.end)}</span></div>`;
   }).join("");
+  // A card's text can run taller than its time span: push the next one down.
+  let bottom = -Infinity;
+  for (const el of col.querySelectorAll(".band")) {
+    const y = Math.max(parseFloat(el.style.top), bottom + 10);
+    el.style.top = y + "px";
+    bottom = y + el.offsetHeight;
+  }
   hydrate(col);
 }
 
