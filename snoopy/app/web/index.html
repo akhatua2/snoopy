@@ -316,7 +316,7 @@ function render() {
     h += `<div class="${cls}" data-row="${ri}"><div class="t${live ? " live" : ""}">${hm(r.start)}</div><div class="r"><i class="${live ? "live" : r.minutes >= 60 ? "big" : ""}"></i></div><div class="c">
       <h4 class="hd" data-toggle="${ri}"><span class="tt">${esc(r.title)}</span><small class="${live ? "live" : ""}">${hm(r.start)} – ${live ? "now" : hm(r.end)}</small><span class="x">${open ? "⌄" : "›"}</span></h4>
       ${r.summary ? `<div class="d">${esc(r.summary)}</div>` : ""}
-      ${!open ? people(r) + thumbs(r.frames, r.apps[0]) : stretches(r, ri, live)}
+      ${!open ? people(r) + (r.people.length ? "" : thumbs(r.frames, r.apps[0])) : stretches(r, ri, live)}
     </div><div class="a" ${ri === 0 ? 'id="along"' : ""}></div></div>`;
   });
   h += `</div>`;

@@ -98,9 +98,11 @@ items, one per distinct thing {owner} did or had going on in these minutes \
 (usually 1 to 4).
 
 For each item:
-- text: one plain sentence, at most 16 words, starting with a verb, no "You". \
+- text: one plain sentence, at most 14 words, starting with a verb, no "You". \
 Specific: name the person, project, show, page or topic. Say who said what in \
-chats ("Shreyans asked when…; replied around the 12th").
+chats ("Shreyans asked when you're back in Pittsburgh"). Write like a person: \
+no semicolons, no lists of three, no trailing -ing clause, no jargon from the \
+screen.
 - who: people involved, by name as the logs give them. Not {owner}, not \
 Claude or other assistants.
 - apps: the apps involved.
