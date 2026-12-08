@@ -36,3 +36,19 @@ def test_every_part_lands_in_a_row():
                      "parts": ["P1"]}], "links": []}
     rows = high.place(raw, pid)
     assert sum(len(r["parts"]) for r in rows) == 2
+
+
+def test_beats_take_consecutive_parts_in_order():
+    pid = {f"P{n}": part(n, at(7, 8 + n), at(7, 8 + n, 30), f"p{n}") for n in range(1, 7)}
+    raw = {"beats": [
+        {"first": "P4", "title": "Snoopy", "headline": "", "kind": "doing", "from": "Daniel",
+         "because": "his thread", "seen": True},
+        {"first": "P1", "title": "Daniel", "headline": "", "kind": "doing", "from": "",
+         "because": "", "seen": False}],
+        "alongside": [{"title": "Percy", "headline": "", "parts": ["P2"]}]}
+    rows = high.place_story(raw, pid)
+    beats = [r for r in rows if r["data"]["kind"] == "doing"]
+    assert [b["data"]["title"] for b in beats] == ["Daniel", "Snoopy"]
+    assert [p["title"] for p in beats[0]["parts"]] == ["p1", "p3"]
+    assert beats[0]["data"]["links"][0]["to"] == beats[1]["uid"]
+    assert sum(len(r["parts"]) for r in rows) == 6
