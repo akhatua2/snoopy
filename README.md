@@ -54,12 +54,17 @@ Grant in **System Settings > Privacy & Security**:
 
 | Permission | Why |
 |---|---|
-| Accessibility | Window titles, keyboard idle |
 | Full Disk Access | Browser history, iMessage, notifications, Mail |
-| Location Services | GPS coordinates |
+| Accessibility | Which chat or document is open |
+| Screen Recording | Window titles and small screenshots |
+| Automation | The browser tab, when a window is full screen |
+| Calendar | Your meetings |
+| Location Services | Roughly where you were (via Snoopy's own helper) |
+
+If one is missing, the menu bar panel says which and links to the setting.
 
 Add to `~/.zshrc`: `setopt EXTENDED_HISTORY` and `setopt INC_APPEND_HISTORY`.
-Optional: `brew install nowplaying-cli` · Set `OURA_PAT=your_token` in `.env`.
+Optional: set `OURA_PAT=your_token` in `.env`.
 
 ---
 

@@ -263,7 +263,6 @@ def missing_helpers() -> list[str]:
     """Collectors that shell out to helpers silently produce nothing when the
     helper is missing or not executable."""
     import os
-    import shutil
 
     helpers = {
         "chrome_helper (pagecontent)": config.CHROME_HELPER,
@@ -271,12 +270,10 @@ def missing_helpers() -> list[str]:
         "whatsapp_helper": config.WHATSAPP_HELPER,
         "dock_helper": config.DOCK_HELPER,
         "CalendarHelper.app": config.CALENDAR_HELPER,
+        "LocationHelper.app": config.LOCATION_HELPER,
     }
-    missing = [name for name, path in helpers.items()
-               if not (path.exists() and (path.is_dir() or os.access(path, os.X_OK)))]
-    if shutil.which("CoreLocationCLI") is None:
-        missing.append("CoreLocationCLI (location)")
-    return missing
+    return [name for name, path in helpers.items()
+            if not (path.exists() and (path.is_dir() or os.access(path, os.X_OK)))]
 
 
 # ── Data quality ─────────────────────────────────────────────────────────

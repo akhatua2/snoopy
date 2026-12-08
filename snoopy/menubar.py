@@ -425,6 +425,7 @@ class _RowButton(AppKit.NSButton):
         left.setTextColor_(AppKit.NSColor.labelColor().colorWithAlphaComponent_(0.78))
         left.setFrame_(((8, (h - 17) / 2), (w - 70, 17)))
         self.addSubview_(left)
+        self._left = left
         if detail:
             right = _label(detail, 11.5)
             right.setTextColor_(AppKit.NSColor.tertiaryLabelColor())
@@ -439,6 +440,9 @@ class _RowButton(AppKit.NSButton):
         )
         self.addTrackingArea_(area)
         return self
+
+    def setLabel_(self, text):
+        self._left.setStringValue_(text)
 
     def mouseEntered_(self, _event):
         self.layer().setBackgroundColor_(
@@ -537,6 +541,92 @@ def shows_hours(r: TimelineRow) -> bool:
         stretches += on and not prev
         prev = on
     return stretches >= 2
+
+
+def _tile(symbol, colour_name, size=22):
+    """A System Settings style tile: a white symbol on a rounded colour square."""
+    img = AppKit.NSImage.alloc().initWithSize_((size, size))
+    img.lockFocus()
+    getattr(AppKit.NSColor, colour_name)().set()
+    AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
+        ((0, 0), (size, size)), 5.5, 5.5).fill()
+    cfg = AppKit.NSImageSymbolConfiguration.configurationWithPointSize_weight_(
+        12, AppKit.NSFontWeightSemibold)
+    sym = AppKit.NSImage.imageWithSystemSymbolName_accessibilityDescription_(symbol, None)
+    if sym is not None:
+        sym = sym.imageWithSymbolConfiguration_(cfg)
+        w, h = sym.size()
+        white = AppKit.NSImage.alloc().initWithSize_((w, h))
+        white.lockFocus()
+        sym.drawInRect_(((0, 0), (w, h)))
+        AppKit.NSColor.whiteColor().set()
+        AppKit.NSRectFillUsingOperation(((0, 0), (w, h)), AppKit.NSCompositingOperationSourceAtop)
+        white.unlockFocus()
+        white.drawInRect_((((size - w) / 2, (size - h) / 2), (w, h)))
+    img.unlockFocus()
+    return img
+
+
+def _symbol_view(name, colour, frame):
+    cfg = AppKit.NSImageSymbolConfiguration.configurationWithPointSize_weight_(
+        15, AppKit.NSFontWeightRegular)
+    iv = AppKit.NSImageView.alloc().initWithFrame_(frame)
+    iv.setImage_(AppKit.NSImage.imageWithSystemSymbolName_accessibilityDescription_(name, None)
+                 .imageWithSymbolConfiguration_(cfg))
+    iv.setContentTintColor_(colour)
+    return iv
+
+
+_SETUP_ROW = 42
+
+
+def build_checklist(perms, width: float, target):
+    """The first-run permission checklist; returns (view, height). Allow and
+    Reopen buttons send onAllow: to ``target`` with the row's index as tag."""
+    v = _Flipped.alloc().initWithFrame_(((0, 0), (width, 10)))
+    y = 2.0
+    for i, p in enumerate(perms):
+        iv = AppKit.NSImageView.alloc().initWithFrame_(((2, y + 3), (22, 22)))
+        iv.setImage_(_tile(p.symbol, p.colour))
+        v.addSubview_(iv)
+        t = _label(p.title, 12)
+        t.setFont_(_font(12, AppKit.NSFontWeightMedium))
+        t.setTextColor_(AppKit.NSColor.labelColor().colorWithAlphaComponent_(0.85))
+        t.setFrame_(((34, y), (width - 34 - 70, 16)))
+        v.addSubview_(t)
+        why = "Reopen Snoopy to finish" if p.state == "reopen" else p.why
+        d = _label(why, 11)
+        d.setTextColor_(AppKit.NSColor.systemOrangeColor().colorWithAlphaComponent_(0.9)
+                        if p.state == "reopen"
+                        else AppKit.NSColor.labelColor().colorWithAlphaComponent_(0.5))
+        d.setFrame_(((34, y + 16), (width - 34 - 64, 15)))
+        v.addSubview_(d)
+        if p.state in ("todo", "reopen"):
+            b = AppKit.NSButton.buttonWithTitle_target_action_(
+                "Allow" if p.state == "todo" else "Reopen", target, "onAllow:")
+            b.setControlSize_(AppKit.NSControlSizeSmall)
+            b.setFont_(AppKit.NSFont.systemFontOfSize_(11))
+            b.setBezelStyle_(AppKit.NSBezelStyleRounded)
+            b.setTag_(i)
+            b.sizeToFit()
+            b.setFrameOrigin_((width - b.frame().size.width, y + 4))
+            v.addSubview_(b)
+        else:
+            ok = p.state == "ok"
+            v.addSubview_(_symbol_view(
+                "checkmark.circle.fill" if ok else "clock",
+                AppKit.NSColor.systemGreenColor() if ok else AppKit.NSColor.tertiaryLabelColor(),
+                ((width - 22, y + 5), (18, 18))))
+        y += _SETUP_ROW
+    if any(p.state != "ok" for p in perms):  # nothing left to skip otherwise
+        note = _label("Skip any of these. Snoopy records what it can.", 11)
+        # Same tone as the rows' reasons: tertiary grey was too faint here.
+        note.setTextColor_(AppKit.NSColor.labelColor().colorWithAlphaComponent_(0.5))
+        note.setFrame_(((2, y + 2), (width, 15)))
+        v.addSubview_(note)
+        y += 22
+    v.setFrameSize_((width, y))
+    return v, y
 
 
 def build_timeline(rows: list[TimelineRow], width: float, hour_now: int):
@@ -750,6 +840,9 @@ class StatusBarController(NSObject):
         self._wake_until = 0.0
         self._icon_key = None
         self._panel_key = None
+        self._setup_asked: set[str] = set()   # Allow clicked this session
+        self._setup_perms: list = []
+        self._setup_key = None
 
         self._item = AppKit.NSStatusBar.systemStatusBar().statusItemWithLength_(
             AppKit.NSVariableStatusItemLength
@@ -889,8 +982,11 @@ class StatusBarController(NSObject):
         self._next.setFrame_(((_W - _PAD - 20, y + 4), (22, 22)))
         y += 34
         rw = _W - 2 * _PAD
-        # Always the same height, so the panel doesn't jump as you change days.
+        # Always the same height, so the panel doesn't jump as you change days;
+        # the setup checklist has no days to change, so it fits its content.
         h = _TIMELINE_MAX
+        if getattr(self, "_setup_key", None) is not None:
+            h = min(self._timeline_h, _TIMELINE_MAX)
         self._scroll.setFrame_(((_PAD, y), (rw, h)))
         self._scroll.setHidden_(not self._timeline_h)
         self._empty.setHidden_(bool(self._timeline_h))
@@ -970,6 +1066,8 @@ class StatusBarController(NSObject):
         self._switch.setState_(
             AppKit.NSControlStateValueOn if self._running else AppKit.NSControlStateValueOff
         )
+        if self._update_setup():
+            return
         s = self._stats
         issue = s.issue if self._running and self._problems else None
         if issue:
@@ -994,6 +1092,67 @@ class StatusBarController(NSObject):
         self._update_day_header()
         if s.rows_ok and s.day_offset == self._day_offset:
             self._update_timeline(s.rows, scroll_to_bottom=self._just_opened)
+
+    @objc.python_method
+    def _update_setup(self) -> bool:
+        """Show the permission checklist until setup is done; True if shown."""
+        from snoopy import setup
+
+        if setup.done():
+            if self._setup_key is not None:  # just finished: back to the timeline
+                self._setup_key = None
+                self._rows_key = None
+                for view in (self._date, self._prev, self._next):
+                    view.setHidden_(False)
+                self._journal_row.setLabel_("Open journal")
+                self._journal_row.setAction_("onOpenJournal:")
+            return False
+        perms = self._setup_perms = setup.check(self._setup_asked)
+        allowed = sum(p.state == "ok" for p in perms)
+        self._status.setStringValue_(
+            f"{allowed} of {len(perms)} allowed" if allowed else
+            ("Recording" if self._running else "Not recording yet"))
+        self._status.setTextColor_(AppKit.NSColor.secondaryLabelColor())
+        self._status.setToolTip_(None)
+        self._status_btn.setHidden_(True)
+        title = ("All set" if allowed == len(perms) else
+                 "Almost there" if allowed else "Get started")
+        key = (title, tuple((p.key, p.state, p.why) for p in perms))
+        if key != self._setup_key:
+            self._setup_key = key
+            self._today.setStringValue_(title)
+            for view in (self._date, self._prev, self._next):
+                view.setHidden_(True)
+            view, h = build_checklist(perms, _W - 2 * _PAD, self)
+            self._scroll.setDocumentView_(view)
+            self._timeline_h = h
+            self._layout()
+            self._journal_row.setAction_("onStartRecording:")
+        self._journal_row.setLabel_("Done" if self._running else "Start recording")
+        return True
+
+    @objc.typedSelector(b"v@:@")
+    def onAllow_(self, sender):
+        from snoopy import setup
+
+        p = self._setup_perms[sender.tag()]
+        if p.state == "reopen":
+            setup.reopen()
+            return
+        self._setup_asked.add(p.key)
+        setup.ask(p)
+        self._update_header()
+
+    @objc.typedSelector(b"v@:@")
+    def onStartRecording_(self, _sender):
+        from snoopy import setup
+
+        setup.mark_done()
+        if not self._running:
+            self._switch.setState_(AppKit.NSControlStateValueOn)
+            self.onToggleDaemon_(self._switch)
+        self._update_header()
+        self._refresh_stats_async()
 
     @objc.python_method
     def _update_day_header(self):
