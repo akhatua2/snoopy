@@ -106,12 +106,14 @@ def message(app: str, chat: str, sender: str | None, text: str, seen: float,
 def slack_messages(data: dict, seen: float) -> list[Event]:
     """The messages of one Slack snapshot (a channel or DM that's open)."""
     # The title marks unread ("* ") and mentions ("! ") ahead of the name.
-    chat = re.sub(r"^[!*]\s+", "", data.get("channel_name") or "")
-    if not _SLACK_CHAT_RE.search(chat):
-        return []  # search, threads, activity: can't say which chat they're from
-    chat = f"{chat} ({data['workspace']})" if data.get("workspace") else chat
+    open_chat = re.sub(r"^[!*]\s+", "", data.get("channel_name") or "")
     out = []
     for m in data.get("messages", []):
+        # The Threads view mixes chats; the reader names each message's own.
+        chat = m.get("chat") or open_chat
+        if not _SLACK_CHAT_RE.search(chat):
+            continue  # search, activity: can't say which chat they're from
+        chat = f"{chat} ({data['workspace']})" if data.get("workspace") else chat
         text = clean_slack_text(m.get("text", ""))
         if not text:
             continue

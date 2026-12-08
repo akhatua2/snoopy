@@ -185,6 +185,58 @@ func parseMessage(_ element: AXUIElement) -> [String: Any]? {
     ]
 }
 
+// ── Threads view ─────────────────────────────────────────────────────
+// Slack's Threads view lists threads from many chats in one list: a header
+// item names the chat ("dfried-projects" / "Daniel Fried", then "… and you"),
+// and the thread's messages follow it. Each message gets that chat, in the
+// same "Name (Channel)" / "Name (DM)" form a window title gives.
+
+func findThreadsList(_ e: AXUIElement, _ depth: Int = 0) -> AXUIElement? {
+    if depth > 30 { return nil }
+    if axStr(e, "AXRole") == "AXList" && axStr(e, "AXTitle").hasPrefix("Threads") { return e }
+    for c in axChildren(e) {
+        if let f = findThreadsList(c, depth + 1) { return f }
+    }
+    return nil
+}
+
+func threadHeader(_ item: AXUIElement) -> String? {
+    var texts: [String] = []
+    var presence = false
+    func walk(_ e: AXUIElement, _ d: Int) {
+        if d > 6 { return }
+        let role = axStr(e, "AXRole")
+        if role == "AXStaticText" {
+            let v = axStr(e, "AXValue").trimmingCharacters(in: .whitespaces)
+            if !v.isEmpty { texts.append(v) }
+        } else if role == "AXImage",
+                  ["Active", "Away", "Offline"].contains(axStr(e, "AXTitle")) {
+            presence = true   // a person's status dot: this thread is a DM
+        }
+        for c in axChildren(e) { walk(c, d + 1) }
+    }
+    walk(item, 0)
+    guard let name = texts.first, texts.contains(where: { $0.hasSuffix(" and you") }) else {
+        return nil
+    }
+    let dm = presence || name.contains(", ")
+    return "\(name) (\(dm ? "DM" : "Channel"))"
+}
+
+func threadsViewMessages(_ list: AXUIElement) -> [[String: Any]] {
+    var out: [[String: Any]] = []
+    var chat = ""
+    for item in axChildren(list) {
+        if let header = threadHeader(item) {
+            chat = header
+        } else if !chat.isEmpty, var msg = parseMessage(item) {
+            msg["chat"] = chat
+            out.append(msg)
+        }
+    }
+    return out
+}
+
 func findMessages(_ element: AXUIElement, depth: Int = 0) -> [[String: Any]] {
     if depth > 15 { return [] }
     var messages: [[String: Any]] = []
@@ -346,7 +398,10 @@ func scrapeMessages(outFile: String?) {
         return
     }
 
-    let messages = findMessages(wa)
+    var messages = findMessages(wa)
+    if let list = findThreadsList(wa) {
+        messages = threadsViewMessages(list)
+    }
     let unread = scrapeSidebar(wa)
 
     let result: [String: Any] = [

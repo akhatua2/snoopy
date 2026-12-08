@@ -145,3 +145,15 @@ def test_instagram_weekday_is_never_today():
     seen = at(2026, 12, 7, 15, 0)  # a Monday
     assert _ig_time("Mon 9:00 AM", seen) == at(2026, 11, 30, 9, 0)
     assert _ig_time("4:00 PM", seen) == at(2026, 12, 6, 16, 0)
+
+
+def test_slack_threads_view_uses_each_messages_own_chat():
+    seen = dt.datetime(2026, 12, 8, 8, 40).timestamp()
+    data = {"workspace": "LTI", "channel_name": "Threads", "messages": [
+        {"sender": "Arpan", "text": "I would like to join.", "chat": "dfried-projects (Channel)",
+         "timestamp": "Today at 8:19:27 AM. Open in channel"},
+        {"sender": "Arpan", "text": "sounds great", "chat": "Daniel Fried (DM)",
+         "timestamp": "Yesterday at 1:24:16 PM. Open in channel"},
+        {"sender": "Arpan", "text": "no chat named", "timestamp": "Today at 8:20 AM"}]}
+    rows = [e.values for e in slack_messages(data, seen)]
+    assert [r[2] for r in rows] == ["dfried-projects (Channel) (LTI)", "Daniel Fried (DM) (LTI)"]
