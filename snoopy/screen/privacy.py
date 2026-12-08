@@ -111,12 +111,16 @@ _SAFARI = frozenset({"com.apple.Safari", "com.apple.SafariTechnologyPreview"})
 _FIREFOX_PRIVATE_RE = re.compile(r"Private Browsing\s*$")
 
 # One line per window: <private?>\t<left>,<top>,<right>,<bottom>\t<title>
-_SCRIPT = """tell application id "{bundle}"
+# The separator is set outside the tell block: inside it, `tab` means a
+# browser tab, which came out as the word "tab" and made every Chrome window
+# unmatchable, so every one was treated as private.
+_SCRIPT = """set sep to character id 9
+tell application id "{bundle}"
   set out to ""
   repeat with w in windows
     set b to bounds of w
-    set out to out & ({private_expr}) & tab & (item 1 of b) & "," & (item 2 of b) & "," & \
-(item 3 of b) & "," & (item 4 of b) & tab & (title of w) & linefeed
+    set out to out & ({private_expr}) & sep & (item 1 of b) & "," & (item 2 of b) & "," & \
+(item 3 of b) & "," & (item 4 of b) & sep & (title of w) & linefeed
   end repeat
   return out
 end tell"""

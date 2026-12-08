@@ -82,6 +82,13 @@ class TestWatermarks:
         assert db.get_watermark("run:window") == "{}"
         assert db.get_watermark("window") == "{}"     # real watermarks untouched
 
+    def test_stale_collectors_survive_a_restart(self, db):
+        db.log_health(1.0, "collector_stale", "zoom")
+        db.log_health(2.0, "collector_stale", "slack")
+        db.log_health(3.0, "collector_recovered", "slack")
+        db.log_health(4.0, "heartbeat")
+        assert db.stale_collectors() == {"zoom"}
+
     def test_upsert_overwrites(self, db):
         db.set_watermark("browser", "100", time.time())
         db.set_watermark("browser", "200", time.time())

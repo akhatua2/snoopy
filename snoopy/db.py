@@ -737,6 +737,19 @@ class Database:
             (ts, event_type, details),
         )
 
+    def stale_collectors(self) -> set[str]:
+        """Collectors last logged as stale and not since recovered, so a
+        restart doesn't warn about them all over again."""
+        conn = self._ensure_conn()
+        with self._lock:
+            rows = conn.execute(
+                "SELECT event_type, details FROM daemon_health WHERE event_type IN "
+                "('collector_stale', 'collector_recovered') ORDER BY timestamp, id").fetchall()
+        stale: set[str] = set()
+        for kind, name in rows:
+            (stale.add if kind == "collector_stale" else stale.discard)(name)
+        return stale
+
     # ── reads (for verification / debugging) ────────────────────────────
 
     def count(self, table: str) -> int:
