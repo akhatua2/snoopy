@@ -36,7 +36,9 @@
 //
 //   audio_helper level in.m4a out.m4a   levels an existing file (tests, old clips)
 //   audio_helper clean mic.m4a sys.m4a <shift samples> out.m4a
-//                                       removes echo and levels, as after a stop
+//                                       our own echo removal and leveling: the
+//                                       fallback when helpers/audio_finish
+//                                       (WebRTC) is missing
 //
 // Build, signed with the same Apple Development identity as Snoopy.app so
 // macOS keeps the microphone permission across rebuilds (an ad-hoc "-"
@@ -380,15 +382,36 @@ func stopRecording(_ status: String) {
             let raw = s.dir.appendingPathComponent("\(s.stem)-mic-raw.m4a")
             let out = s.dir.appendingPathComponent("\(s.stem)-mic.m4a")
             let sysURL = sys && heard ? s.dir.appendingPathComponent("\(s.stem)-sys.m4a") : nil
-            let rate = (try? AVAudioFile(forReading: raw))?.processingFormat.sampleRate ?? 48000
-            do {
-                echo = try finishMic(raw: raw, sys: sysURL, shift: Int(shiftSeconds * rate), out: out)
-                try? FileManager.default.removeItem(at: raw)
-            } catch {
-                log("finishing the mic failed: \(error)")
-                try? FileManager.default.removeItem(at: out)
-                try? FileManager.default.moveItem(at: raw, to: out)
+            // WebRTC's processing lives in helpers/audio_finish, a separate
+            // program, so it can improve without rebuilding this app (which
+            // makes macOS ask for the microphone again). Our own version
+            // below is the fallback when it's missing or fails.
+            var done = false
+            let finisher = Bundle.main.bundleURL.deletingLastPathComponent()
+                .appendingPathComponent("audio_finish")
+            if FileManager.default.isExecutableFile(atPath: finisher.path) {
+                let p = Process()
+                p.executableURL = finisher
+                p.arguments = [raw.path, sysURL?.path ?? "-", String(Int(shiftSeconds * 48000)), out.path]
+                if (try? p.run()) != nil {
+                    p.waitUntilExit()
+                    done = p.terminationStatus == 0
+                    echo = done && sysURL != nil
+                }
+                if !done { log("audio_finish failed; using the built-in cleanup") }
             }
+            if !done {
+                let rate = (try? AVAudioFile(forReading: raw))?.processingFormat.sampleRate ?? 48000
+                do {
+                    echo = try finishMic(raw: raw, sys: sysURL, shift: Int(shiftSeconds * rate), out: out)
+                    done = true
+                } catch {
+                    log("finishing the mic failed: \(error)")
+                    try? FileManager.default.removeItem(at: out)
+                    try? FileManager.default.moveItem(at: raw, to: out)
+                }
+            }
+            if done { try? FileManager.default.removeItem(at: raw) }
         }
         let meta: [String: Any] = [
             "start": s.start,
