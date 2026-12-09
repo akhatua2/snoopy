@@ -1,139 +1,74 @@
-# Setting up Snoopy with a coding agent
+# Agent brief: install Snoopy on this Mac
 
-These steps are for a coding agent (Claude Code, Codex, Cursor or similar)
-setting up Snoopy on the Mac it runs on. Someone pasted the prompt from the
-README, and they may never have used a terminal.
+You're installing Snoopy (macOS activity logger, github.com/akhatua2/snoopy)
+for the user you're talking to. Assume they're non-technical.
 
-## How to talk to them
+## Rules
 
-- Plain words, short messages, one thing at a time. No jargon: say "the
-  tools Apple uses to build apps", not "Xcode CLT".
-- Before each command, say in one sentence what it does and why. They may be
-  asked to approve it, so this is what they'll read when deciding.
-- Run every command yourself. Only stop for things a person has to click,
-  and then say exactly what to click and where it is on screen.
-- Some steps take minutes. Say roughly how long, and check back on your own
-  instead of asking them to tell you when it's done.
+- Run all commands yourself. Stop only for clicks a human must make, and say
+  exactly what to click and where.
+- Before each command, one plain sentence on what it does (they may have to
+  approve it). No jargon.
+- Long steps: state the expected wait, then poll; don't ask them to report back.
+- Never request, handle, echo or write an API key. Keys are entered only in
+  Snoopy's menu-bar panel.
+- Never click/approve macOS permission dialogs or change System Settings. No
+  `sudo`. Don't edit `.env`.
+- Prefix every shell command after step 3 with
+  `export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH" &&` (fresh installs
+  aren't on PATH).
 
-## What you must not do
+## Steps
 
-- Don't ask for an API key, and never put one in a command, file or message.
-  Keys go into Snoopy's own panel, never through you.
-- Don't click or approve macOS permission dialogs, and don't change System
-  Settings yourself. Tell them what to click instead.
-- Don't use `sudo`, and don't edit `.env` or settings this guide doesn't
-  mention.
+1. **Preflight.** `sw_vers -productVersion && uname -m && df -h ~ | tail -1`.
+   Require `arm64`; on Intel, stop (unsupported). Need ~3 GB free (+3 GB if
+   they later pick Local).
 
-## 1. Check the Mac
+2. **Command line tools** (git, linker, swiftc). `xcode-select -p`; if it
+   fails, `xcode-select --install`. They must click Install → Agree in the
+   dialog (may be behind other windows). Download is roughly 1 GB; poll
+   `xcode-select -p` every 30 s, 5–15 min. Blocks everything after it.
 
-```bash
-sw_vers -productVersion && uname -m && df -h ~ | tail -1
-```
+3. **uv + Rust.**
+   ```bash
+   command -v uv || curl -LsSf https://astral.sh/uv/install.sh | sh
+   command -v cargo || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+   ```
 
-Snoopy needs Apple silicon (`arm64`). On `x86_64`, stop and say kindly that
-Snoopy doesn't run on Intel Macs yet. It needs about 3 GB free to build, and
-3 GB more if they later choose Local summaries.
+4. **Clone** to `~/snoopy` (unless they want elsewhere).
+   ```bash
+   if [ -d ~/snoopy/.git ]; then git -C ~/snoopy pull --ff-only
+   else git clone https://github.com/akhatua2/snoopy.git ~/snoopy; fi
+   ```
 
-## 2. Apple's build tools
+5. **Build.** `cd ~/snoopy && uv sync`. First run compiles Rust, several
+   minutes: long timeout or background. A link error means step 2 isn't done.
 
-```bash
-xcode-select -p
-```
+6. **Install.** `cd ~/snoopy && uv run snoopy install`. It builds
+   `~/Applications/Snoopy.app`, loads LaunchAgents and shows a cat in the menu
+   bar. On failure it names a log; read it and fix.
+   Verify: `launchctl list | grep com.snoopy` lists `com.snoopy.daemon` and
+   `com.snoopy.menubar`.
+   Ignore its `~/.zshrc` hint unless they ask (only matters for Terminal users).
 
-If that fails, run `xcode-select --install`. Tell them a window will pop up
-asking to install "command line developer tools", and to click **Install**,
-then **Agree**. If they can't see it, it may be behind other windows. Check
-`xcode-select -p` every 30 seconds until it works; this takes 5 to 15
-minutes. Nothing else can start until it's done.
+7. **Hand-off.** Walk them through it one step at a time, waiting between:
+   1. Click the cat icon, top-right of the screen near the clock. If hidden
+      (MacBook notch), run `open ~/Applications/Snoopy.app`; the panel opens.
+   2. Press **Allow** on each row. Some show a macOS pop-up (Allow/OK);
+      others open System Settings, where they switch Snoopy on. A row may ask
+      to reopen Snoopy; it has its own button. Skipping a row is fine.
+   3. **Summaries**, three choices:
+      - Online: best quality, ~$10/month. They paste an OpenAI or Claude API
+        key (platform.openai.com or console.anthropic.com → API keys, needs
+        credit) into the panel and press Check.
+      - Local: free, private, simpler summaries; 3 GB download after Done.
+      - Just log: no summaries. Changeable later.
+      If unsure, suggest Local (Just log if low on disk).
+   4. Press **Done**. With Local, a progress bar shows the download.
 
-## 3. uv (installs Snoopy's Python parts)
+## Troubleshooting
 
-```bash
-command -v uv || curl -LsSf https://astral.sh/uv/install.sh | sh
-```
-
-## 4. Rust (builds Snoopy's fast parts)
-
-```bash
-command -v cargo || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-```
-
-New installs aren't on the PATH of an open terminal. Start every command
-from here on with
-`export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH" &&`.
-
-## 5. Get Snoopy
-
-Put it in `~/snoopy` unless they asked for somewhere else.
-
-```bash
-if [ -d ~/snoopy/.git ]; then git -C ~/snoopy pull --ff-only
-else git clone https://github.com/akhatua2/snoopy.git ~/snoopy; fi
-```
-
-## 6. Build it
-
-```bash
-cd ~/snoopy && uv sync
-```
-
-The first build takes a few minutes. Use a long timeout or run it in the
-background. If it fails while linking, step 2 isn't finished; wait for it and
-try again.
-
-## 7. Install
-
-```bash
-cd ~/snoopy && uv run snoopy install
-```
-
-This builds the Snoopy app, starts recording and puts a cat icon in the menu
-bar. If it fails, it names a log file. Read it and fix the cause.
-
-To make sure it's running:
-
-```bash
-launchctl list | grep com.snoopy; pgrep -f snoopy.menubar >/dev/null && echo "menu bar running"
-```
-
-Both `com.snoopy.daemon` and `com.snoopy.menubar` should be listed.
-
-## 8. Walk them through the cat
-
-Go one step at a time and wait for them between steps.
-
-1. **Find the cat.** It's a small cat face in the menu bar, at the top right
-   of the screen near the clock. On MacBooks with a notch, extra icons can
-   hide behind it. If they can't find it, run `open ~/Applications/Snoopy.app`
-   and the panel opens by itself.
-2. **Allow each row.** The panel lists what Snoopy needs to see, each with an
-   **Allow** button. Some show a macOS pop-up (click **Allow** or **OK**).
-   Others open System Settings, where they turn on the switch next to
-   Snoopy. A row that says to reopen Snoopy has its own button for that. It's
-   fine to skip any row; Snoopy just won't see that part.
-3. **Pick how summaries are written.** Explain the three choices simply:
-   - **Online**: the clearest summaries. Paste an OpenAI or Claude API key
-     into the panel, then press Check. It costs about $10 a month. Keys come
-     from platform.openai.com or console.anthropic.com, under API keys, and
-     need a little credit added.
-   - **Local**: free and private, written on this Mac. It downloads 3 GB
-     after they press Done, and summaries are simpler.
-   - **Just log**: no summaries, only what was open and when. They can change
-     this later from the cat.
-
-   If they aren't sure, suggest Local, or Just log on a Mac with little
-   space.
-4. **Press Done.** The cat starts its timeline. With Local, a bar shows the
-   download.
-
-`snoopy install` may have mentioned two lines for `~/.zshrc`. These only let
-Snoopy see commands typed into Terminal, which most people never use. Skip it
-unless they ask.
-
-## If something goes wrong
-
-- Logs are in `~/snoopy/data/`: `snoopy.stderr.log` (recording),
-  `menubar.stderr.log` (the cat) and `model.log` (the Local download).
-- To start over: `cd ~/snoopy && uv run snoopy uninstall`, then step 7.
-- Tell them what broke in plain words. Don't try a fix that touches system
-  settings.
+- Logs in `~/snoopy/data/`: `snoopy.stderr.log` (recorder),
+  `menubar.stderr.log` (panel), `model.log` (Local download).
+- Reset: `cd ~/snoopy && uv run snoopy uninstall`, then step 6.
+- If a fix would touch system settings, don't; explain the problem to them.
