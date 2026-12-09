@@ -158,6 +158,8 @@ var session: Session?
 var hasMic = false
 var hasSys = false
 var announced = false
+// The live level clock runs only while recording, so waiting wakes nothing.
+var levelTimer: Timer?
 
 // ── Microphone ──────────────────────────────────────────────────────────
 
@@ -351,6 +353,10 @@ func startRecording(_ rel: String) {
         if !hasMic && !hasSys {
             session = nil
             post("com.snoopy.audio.state", "denied")
+            return
+        }
+        levelTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 24.0, repeats: true) { _ in
+            levelTick()
         }
     }
     if micAllowed || AVCaptureDevice.authorizationStatus(for: .audio) != .notDetermined {
@@ -360,9 +366,21 @@ func startRecording(_ rel: String) {
     }
 }
 
+func levelTick() {
+    guard session != nil else { return }
+    levelLock.lock(); let frames = micFrames + sysFrames; let l = max(micLevel, sysLevel); levelLock.unlock()
+    if !announced && frames > 0 {
+        announced = true
+        post("com.snoopy.audio.state", "recording")
+    }
+    if announced { post("com.snoopy.audio.level", String(format: "%.3f", l)) }
+}
+
 func stopRecording(_ status: String) {
     guard let s = session else { return }
     session = nil
+    levelTimer?.invalidate()
+    levelTimer = nil
     if hasMic { stopMic() }
     if hasSys { stopSys() }
     destroyTap()
@@ -495,16 +513,14 @@ let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
 term.setEventHandler { quit() }
 term.resume()
 
-Timer.scheduledTimer(withTimeInterval: 1.0 / 24.0, repeats: true) { _ in
+// Quit about a minute after the menu bar stops pinging (every 15 s), so a
+// crashed menu bar never leaves the microphone on. Checking every 10 s is
+// enough for that; it used to ride the 24 Hz level clock, waking the helper
+// 24 times a second while it waited.
+let watchdog = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { _ in
     if Date().timeIntervalSince(lastPing) > 60 { quit() }
-    guard session != nil else { return }
-    levelLock.lock(); let frames = micFrames + sysFrames; let l = max(micLevel, sysLevel); levelLock.unlock()
-    if !announced && frames > 0 {
-        announced = true
-        post("com.snoopy.audio.state", "recording")
-    }
-    if announced { post("com.snoopy.audio.level", String(format: "%.3f", l)) }
 }
+watchdog.tolerance = 1
 
 DispatchQueue.main.async {
     if args.count >= 4 { startRecording(args[3]) }
