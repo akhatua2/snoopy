@@ -8,6 +8,7 @@ Each recording is up to three files in AUDIO_DIR/<YYYY-MM-DD>/:
   <HHMMSS>-mic.m4a   the microphone (you, and the room)
   <HHMMSS>-sys.m4a   what the Mac played (the other side of a call)
   <HHMMSS>.json      start, end, which files exist, status
+  <HHMMSS>-transcript.json / .txt   the conversation, made by snoopy.transcribe
 
 The helper waits in the background with the mic off (the menu bar launches
 it and keeps it alive with pings), so a click starts recording at once. The
@@ -110,5 +111,6 @@ def recordings(day: str | None = None) -> list[Recording]:
 
 def delete(rec: Recording) -> None:
     """Remove a recording's audio and its notes."""
-    for f in (*rec.files, rec.stem.with_suffix(".json")):
+    t = rec.stem.with_name(rec.stem.name + "-transcript")
+    for f in (*rec.files, rec.stem.with_suffix(".json"), t.with_suffix(".json"), t.with_suffix(".txt")):
         f.unlink(missing_ok=True)
