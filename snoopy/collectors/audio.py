@@ -81,6 +81,44 @@ def _is_device_running(device_id: int) -> bool:
     return running.value != 0 if status == 0 else False
 
 
+kAudioHardwarePropertyDevices = _fourcc("dev#")
+kAudioDevicePropertyStreams = _fourcc("stm#")
+kAudioObjectPropertyScopeInput = _fourcc("inpt")
+
+
+def any_input_running() -> bool:
+    """Whether any microphone (built in, headset, virtual) is in use by
+    anyone. Two Core Audio reads per device, against two per process for
+    input_apps(), so ask this first and which apps only when it's true."""
+    if not _ca:
+        return False
+    addr = AudioObjectPropertyAddress(
+        kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain,
+    )
+    size = c_uint32(0)
+    if _ca.AudioObjectGetPropertyDataSize(
+        c_uint32(kAudioObjectSystemObject), byref(addr), c_uint32(0), None, byref(size)
+    ) != 0 or size.value == 0:
+        return False
+    ids = (c_uint32 * (size.value // sizeof(c_uint32)))()
+    if _ca.AudioObjectGetPropertyData(
+        c_uint32(kAudioObjectSystemObject), byref(addr), c_uint32(0), None, byref(size), ids,
+    ) != 0:
+        return False
+    streams = AudioObjectPropertyAddress(
+        kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput,
+        kAudioObjectPropertyElementMain,
+    )
+    for dev in ids:
+        n = c_uint32(0)
+        if _ca.AudioObjectGetPropertyDataSize(
+            c_uint32(dev), byref(streams), c_uint32(0), None, byref(n)
+        ) == 0 and n.value and _is_device_running(dev):
+            return True
+    return False
+
+
 kAudioHardwarePropertyProcessObjectList = _fourcc("prs#")
 kAudioProcessPropertyPID = _fourcc("ppid")
 kAudioProcessPropertyIsRunningInput = _fourcc("piri")

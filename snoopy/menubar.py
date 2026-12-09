@@ -2003,13 +2003,23 @@ class StatusBarController(NSObject):
         """Start recording when a call takes the mic, stop when it ends."""
         import Quartz
 
-        from snoopy.collectors.audio import input_apps
+        from snoopy.collectors.audio import any_input_running, input_apps
         now = time.monotonic()
         try:
+            # No call can start while no microphone runs. Asking each process
+            # whether it's on the mic is ~40 Core Audio round trips on the main
+            # thread every 2 s, so ask only once a mic is on.
+            if self._calls.call is None and not any_input_running():
+                return
             apps = input_apps()
-            windows = Quartz.CGWindowListCopyWindowInfo(
-                Quartz.kCGWindowListOptionAll | Quartz.kCGWindowListExcludeDesktopElements,
-                Quartz.kCGNullWindowID) or []
+            # Every window on the Mac (~1,300) is only read for a call's window.
+            wanted = self._calls.call is not None or any(
+                calls.on_mic(k, apps) for k in calls.KINDS)
+            windows = []
+            if wanted:
+                windows = Quartz.CGWindowListCopyWindowInfo(
+                    Quartz.kCGWindowListOptionAll | Quartz.kCGWindowListExcludeDesktopElements,
+                    Quartz.kCGNullWindowID) or []
         except Exception:  # noqa: BLE001 - a Core Audio or window list hiccup, try again
             return
         recording = self._pill.state == rec_pill.RECORDING

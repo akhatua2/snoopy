@@ -104,3 +104,46 @@ class TestAudioCollector:
         )
         row = cur.fetchone()
         assert row == ("microphone", 1, "zoom.us")
+
+
+class _FakeCoreAudio:
+    """Core Audio with a few devices: id -> (has input streams, running)."""
+
+    def __init__(self, devices):
+        self.devices = devices
+
+    def AudioObjectGetPropertyDataSize(self, obj, addr, _qs, _q, size):
+        from snoopy.collectors import audio as a
+        sel = addr._obj.mSelector
+        if sel == a.kAudioHardwarePropertyDevices:
+            size._obj.value = 4 * len(self.devices)
+            return 0
+        if sel == a.kAudioDevicePropertyStreams:
+            size._obj.value = 4 if self.devices[obj.value][0] else 0
+            return 0
+        return 1
+
+    def AudioObjectGetPropertyData(self, obj, addr, _qs, _q, _size, out):
+        from snoopy.collectors import audio as a
+        sel = addr._obj.mSelector
+        if sel == a.kAudioHardwarePropertyDevices:
+            for i, dev in enumerate(self.devices):
+                out[i] = dev
+            return 0
+        if sel == a.kAudioDevicePropertyDeviceIsRunningSomewhere:
+            out._obj.value = int(self.devices[obj.value][1])
+            return 0
+        return 1
+
+
+def test_a_mic_is_in_use_only_when_an_input_device_runs(monkeypatch):
+    from snoopy.collectors import audio as a
+    speakers, mic, headset = 50, 60, 70
+    cases = [
+        ({speakers: (False, True), mic: (True, False)}, False),  # music playing, mic idle
+        ({speakers: (False, False), mic: (True, False), headset: (True, True)}, True),
+        ({}, False),
+    ]
+    for devices, want in cases:
+        monkeypatch.setattr(a, "_ca", _FakeCoreAudio(devices))
+        assert a.any_input_running() is want
