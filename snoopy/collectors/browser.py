@@ -15,14 +15,13 @@ import json
 import logging
 import os
 import re
-import shutil
 import sqlite3
-import tempfile
 import time
 from pathlib import Path
 
 import snoopy.config as config
 from snoopy.buffer import Event
+from snoopy.collectors._sqlite_ro import remove_snapshot, snapshot
 from snoopy.collectors.base import BaseCollector
 
 log = logging.getLogger(__name__)
@@ -583,14 +582,7 @@ class BrowserCollector(BaseCollector):
         if cache is not None and str(src) in cache:
             return cache[str(src)]
         try:
-            fd, tmp = tempfile.mkstemp(suffix=".db")
-            os.close(fd)
-            shutil.copy2(str(src), tmp)
-            # -journal: Chrome History uses a rollback journal, not WAL
-            for suffix in ("-wal", "-shm", "-journal"):
-                sidecar = str(src) + suffix
-                if os.path.exists(sidecar):
-                    shutil.copy2(sidecar, tmp + suffix)
+            tmp = snapshot(src)
             if cache is not None:
                 cache[str(src)] = tmp
             return tmp
@@ -600,7 +592,7 @@ class BrowserCollector(BaseCollector):
                 log.warning("%s needs Full Disk Access — skipping until granted", src)
                 self._permission_warned.add(key)
             return None
-        except (OSError, shutil.Error):
+        except OSError:
             log.exception("failed to copy db %s", src)
             return None
 
@@ -613,5 +605,4 @@ class BrowserCollector(BaseCollector):
 
     @staticmethod
     def _remove_copy(tmp: str) -> None:
-        for path in (tmp, tmp + "-wal", tmp + "-shm", tmp + "-journal"):
-            Path(path).unlink(missing_ok=True)
+        remove_snapshot(tmp)
