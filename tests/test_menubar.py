@@ -308,3 +308,22 @@ def test_short_days_sit_at_the_bottom_of_a_fixed_height():
     assert starts == [(1, 136.0), (0, 190.0)]   # 290 - (50 + 4 + 100) = 136 of space above
     h, starts = stack_days(doc, [(1, day(200), 200), (0, day(150), 150)], 300, fill=290)
     assert h == 354 and starts[0] == (1, 0.0)   # too tall: scrolls, nothing added
+
+
+def test_the_recorder_counts_as_running_only_while_its_pid_is_alive(tmp_path, monkeypatch):
+    import os
+    import subprocess
+
+    from snoopy import menubar
+
+    pid_file = tmp_path / "snoopy.pid"
+    monkeypatch.setattr(menubar, "PID_PATH", pid_file)
+    assert not menubar._is_running()            # stopped or paused: no pid file
+    pid_file.write_text(str(os.getpid()))
+    assert menubar._is_running()
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    pid_file.write_text(str(gone.pid))
+    assert not menubar._is_running()            # it crashed and left its pid behind
+    pid_file.write_text("")
+    assert not menubar._is_running()

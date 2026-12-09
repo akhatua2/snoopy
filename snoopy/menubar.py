@@ -37,6 +37,7 @@ from PyObjCTools import AppHelper
 from snoopy import audio, calls, cat_icon, rec_pill, switches
 from snoopy.collectors import permissions
 from snoopy.collectors.camera import camera_on, set_camera_on
+from snoopy.config import PID_PATH
 
 # Layer colours go through NSColor.CGColor(), which PyObjC hands back as an
 # opaque pointer; it works, but warns on every call.
@@ -420,12 +421,16 @@ def format_bytes(n: float) -> str:
     return f"{n:.1f} TB"
 
 
-def _is_running():
+def _is_running() -> bool:
+    """Whether the recorder is up. It writes its pid when it starts and removes
+    it when it stops (pausing stops it), so the answer is whether that pid is a
+    live process of ours. Asking launchctl instead started a program every 5 s,
+    about 0.4% of a core for the panel."""
     try:
-        out = subprocess.run(["launchctl", "list"], capture_output=True, text=True).stdout
-        return _PLIST_LABEL in out
-    except OSError:
+        os.kill(int(PID_PATH.read_text().strip()), 0)
+    except (OSError, ValueError):  # no pid file, no such process, or not ours
         return False
+    return True
 
 
 def _reduce_motion() -> bool:
