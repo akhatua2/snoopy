@@ -161,7 +161,7 @@ class UnderstandCollector(BaseCollector):
         self._worker: Understander | None = None
         provider = get_provider()
         if provider is None:
-            log.info("[understand] no OPENAI_API_KEY, screen understanding is off")
+            log.info("[understand] no summaries picked, just logging")
             return
         # Opened in setup (main thread), used only by the collector thread.
         conn = sqlite3.connect(self.db.path, timeout=30, check_same_thread=False)
@@ -173,6 +173,10 @@ class UnderstandCollector(BaseCollector):
         if self._worker is None:
             return
         done = self._worker.step(time.time())
+        # A model on this Mac holds gigabytes; give them back between passes.
+        unload = getattr(self._worker.provider, "unload", None)
+        if unload is not None:
+            unload()
         if any(done.values()):
             log.info("[understand] %d notes, %d session labels, %d slices, %d day stories",
                      done["notes"], done["labels"], done["slices"], done["stories"])

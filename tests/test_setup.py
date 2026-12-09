@@ -40,7 +40,14 @@ class TestChecklist:
         probes["write_location"]()
         assert states(setup.check()) == {"disk": "todo", "ax": "todo", "screen": "todo",
                                          "browser": "later", "calendar": "todo",
-                                         "location": "todo"}
+                                         "location": "todo", "mic": "todo", "audio": "todo",
+                                         "camera": "todo"}
+
+    def test_the_helpers_rows_follow_their_own_grants(self, probes):
+        probes["write_location"]()
+        probes["tcc"].update(kTCCServiceMicrophone=2, kTCCServiceCamera=0)
+        s = states(setup.check())
+        assert (s["mic"], s["audio"], s["camera"]) == ("ok", "todo", "todo")
 
     def test_the_browser_row_names_the_browser_until_it_has_asked(self, probes):
         probes["write_location"]()
@@ -61,7 +68,9 @@ class TestChecklist:
         assert states(setup.check({"screen"}))["screen"] == "reopen"
 
     def test_everything_granted(self, probes):
-        probes["tcc"].update(kTCCServiceAppleEvents=2, kTCCServiceCalendar=2)
+        probes["tcc"].update(kTCCServiceAppleEvents=2, kTCCServiceCalendar=2,
+                             kTCCServiceMicrophone=2, kTCCServiceAudioCapture=2,
+                             kTCCServiceCamera=2)
         probes["write_location"]()
         assert set(states(setup.check()).values()) == {"ok"}
 

@@ -42,9 +42,9 @@ Works with Chrome, Arc, Safari, Firefox, Messages, WhatsApp, Slack, Discord, Mai
 
 **Private windows stay private.** Incognito windows are blacked out of every screenshot, like the one above. If Snoopy isn't sure, it blacks it out anyway.
 
-**Recordings never leave your Mac.**
+**Call recordings stay on your Mac.** They leave only if you add an ElevenLabs key to have them transcribed.
 
-**You choose who reads your day.** Run a model on your own Mac and nothing leaves it. Or bring your own OpenAI key, and the notes and screenshots for each write-up go to OpenAI.
+**You choose who reads your day.** Run a model on your own Mac and nothing leaves it. Or bring your own OpenAI or Claude key, and the notes and screenshots for each summary go to them. Or just log, and nothing is read at all.
 
 **Passwords are left out.** Nothing copied from a password manager is saved.
 
@@ -58,13 +58,13 @@ Works with Chrome, Arc, Safari, Firefox, Messages, WhatsApp, Slack, Discord, Mai
 
 ## Try it
 
-macOS only, and still early.
+macOS only, and still early. You need a Mac with Apple silicon, Apple's command line tools (`xcode-select --install`), [uv](https://docs.astral.sh/uv/) and [Rust](https://rustup.rs). Open a new terminal after installing them.
 
 ```bash
 git clone https://github.com/akhatua2/snoopy.git && cd snoopy && uv sync && uv run snoopy install
 ```
 
-macOS will ask for a few permissions. Skip any you like. Snoopy records what it can and tells you what's missing.
+Then click the cat in your menu bar. It walks you through what to allow and who writes your summaries.
 
 <br/>
 

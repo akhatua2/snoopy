@@ -8,9 +8,9 @@ from pathlib import Path
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 # Load .env from project root
-_env_path = _PROJECT_ROOT / ".env"
-if _env_path.exists():
-    for _line in _env_path.read_text().splitlines():
+ENV_PATH = _PROJECT_ROOT / ".env"
+if ENV_PATH.exists():
+    for _line in ENV_PATH.read_text().splitlines():
         _line = _line.strip()
         if _line and not _line.startswith("#") and "=" in _line:
             _k, _, _v = _line.partition("=")
@@ -59,7 +59,7 @@ CAMERA_HELPER = Path(__file__).resolve().parent.parent / "helpers" / "CameraHelp
 CAMERA_DIR = DATA_DIR / "camera"  # <day>/<HHMMSS>.jpg
 CAMERA_OUT = Path(tempfile.gettempdir()) / "snoopy_camera.json"
 CAMERA_INTERVAL = int(os.environ.get("SNOOPY_CAMERA_INTERVAL", "300"))  # 0 = off
-CAMERA_OFF = DATA_DIR / ".camera-off"  # there while the panel's camera switch is off
+CAMERA_ON = DATA_DIR / ".camera-on"  # there while the panel's camera switch is on; off by default
 # Where the location helper writes its latest answer (the setup checklist reads it).
 LOCATION_OUT = Path(tempfile.gettempdir()) / "snoopy_location.json"
 OURA_INTERVAL = 3 * 3600    # the ring syncs whenever the phone app opens
@@ -115,8 +115,21 @@ SCREEN_DIR = DATA_DIR / "screens"
 SCREEN_TRACE = os.environ.get("SNOOPY_SCREEN_TRACE", "0") == "1"  # log every decision
 
 # ── Understanding (see docs/UNDERSTANDING_DESIGN.md) ──────────────────
-# Nothing is sent to a model unless OPENAI_API_KEY is set.
+# Who writes the summaries, picked in the setup checklist (snoopy.summaries):
+# "openai" or "claude" (Online, with your key), "local" (a model on this Mac,
+# through MLX) or "log" (none: the timeline shows the raw logs). Unset, a key
+# picks its service.
+SUMMARIES = os.environ.get("SNOOPY_SUMMARIES", "")
+# Nothing is sent to OpenAI or Anthropic unless their key is set.
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
+ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
+CLAUDE_MODEL = os.environ.get("SNOOPY_CLAUDE_MODEL", "claude-haiku-5-5")
+# The model "local" runs, from Hugging Face; downloaded only once picked.
+MLX_MODEL = os.environ.get("SNOOPY_MLX_MODEL", "mlx-community/Qwen3.5-4B-MLX-4bit")
+MODEL_PROGRESS = DATA_DIR / "model.json"  # how getting the local model is going
+MODEL_READY = DATA_DIR / "model-ready"     # names the local model once it has worked
+# The journal window is still being designed: hidden unless this is "1".
+JOURNAL = os.environ.get("SNOOPY_JOURNAL", "0") == "1"
 # Recordings are transcribed as they finish unless this is "0"; with it off
 # they are kept, and transcribed only when you ask.
 TRANSCRIBE = os.environ.get("SNOOPY_TRANSCRIBE", "1") != "0"
@@ -129,7 +142,7 @@ ELEVENLABS_MONTHLY_HOURS = float(os.environ.get("SNOOPY_ELEVENLABS_MONTHLY_HOURS
 UNDERSTAND_MODEL = os.environ.get("SNOOPY_UNDERSTAND_MODEL", "gpt-6-luna")
 # Every model call's exact input and output, kept as fine-tuning data.
 SFT_DIR = DATA_DIR / "sft"
-SFT_RECORD = os.environ.get("SNOOPY_SFT", "1") != "0"
+SFT_RECORD = os.environ.get("SNOOPY_SFT", "0") == "1"
 # A model served by Ollama on this Mac (e.g. "qwen3-vl:4b"); when set it is
 # used instead of OpenAI and nothing leaves the machine.
 LOCAL_MODEL = os.environ.get("SNOOPY_LOCAL_MODEL", "")
@@ -140,7 +153,8 @@ NOTE_OPEN_WAIT_S = 600           # note a still-open run after this long
 NOTE_IMAGE_QUALITY = 0.7         # JPEG quality of frames sent
 # Dollars per million tokens (input, output) at the default tier; Flex and
 # Batch are billed at half. Used only to report spend.
-MODEL_PRICES = {"gpt-6-luna": (0.10, 0.50)}
+MODEL_PRICES = {"gpt-6-luna": (0.10, 0.50), "claude-haiku-5-5": (0.10, 0.50, 0.50, 2.50)}
+LONG_PROMPT_TOKENS = 100_000  # past this, a 4-price model bills at its last two
 SESSION_RELABEL_S = 600          # refresh the open session's label at most this often
 
 # ── Linus continual training ─────────────────────────────────────────

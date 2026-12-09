@@ -27,6 +27,8 @@ _SCRIPTABLE_BROWSERS = {
     "com.microsoft.edgemac": "Microsoft Edge",
 }
 _CALENDAR_ID = "com.snoopy.calendar-helper"
+_AUDIO_ID = "com.snoopy.audio-helper"
+_CAMERA_ID = "com.snoopy.camera-helper"
 _TCC_DB = Path("~/Library/Application Support/com.apple.TCC/TCC.db").expanduser()
 _DONE = config.DATA_DIR / "setup_done"
 
@@ -125,7 +127,7 @@ def check(asked: frozenset[str] | set[str] = frozenset()) -> list[Permission]:
         Permission("ax", "Accessibility", "Which chat or document is open",
                    "accessibility", "systemBlueColor",
                    "ok" if _accessibility() else "todo", url["Accessibility"]),
-        Permission("screen", "Screen Recording", "Window names and small screenshots",
+        Permission("screen", "Screen Recording", "A snapshot now and then",
                    "rectangle.dashed.badge.record", "systemPurpleColor",
                    "ok" if _screen() else ("reopen" if "screen" in asked else "todo"),
                    url["Screen Recording"]),
@@ -148,6 +150,17 @@ def check(asked: frozenset[str] | set[str] = frozenset()) -> list[Permission]:
     out.append(Permission("location", "Location", "Roughly where you were", "location.fill",
                           "systemBlueColor", "ok" if loc in ("ok", "unavailable") else "todo",
                           url["Location Services"]))
+    # The helpers ask for these under their own names, so only the TCC
+    # database knows (it needs Full Disk Access to read).
+    for key, title, why, symbol, colour, service, client, pane in (
+            ("mic", "Microphone", "Your side of a call", "mic.fill", "systemOrangeColor",
+             "kTCCServiceMicrophone", _AUDIO_ID, "Microphone"),
+            ("audio", "Call audio", "The other side of a call", "speaker.wave.2.fill",
+             "systemPinkColor", "kTCCServiceAudioCapture", _AUDIO_ID, "Screen Recording"),
+            ("camera", "Camera", "A small photo every five minutes", "camera.fill",
+             "systemGreenColor", "kTCCServiceCamera", _CAMERA_ID, "Camera")):
+        out.append(Permission(key, title, why, symbol, colour,
+                              "ok" if _tcc(service, client) == 2 else "todo", url[pane]))
     return out
 
 
@@ -173,6 +186,13 @@ def ask(p: Permission) -> None:
     elif p.key == "location" and _location() is None:
         subprocess.Popen(["open", "-g", "-a", str(config.LOCATION_HELPER),
                           "--args", str(config.LOCATION_OUT)])
+    elif p.key in ("mic", "audio") and _tcc(
+            "kTCCServiceMicrophone" if p.key == "mic" else "kTCCServiceAudioCapture",
+            _AUDIO_ID) is None:
+        subprocess.Popen(["open", "-g", "-n", "-a", str(config.AUDIO_HELPER), "--args", "auth",
+                          "mic" if p.key == "mic" else "sys"])
+    elif p.key == "camera" and _tcc("kTCCServiceCamera", _CAMERA_ID) is None:
+        subprocess.Popen(["open", "-g", "-n", "-a", str(config.CAMERA_HELPER), "--args", "auth"])
     else:
         open_pane()
 
