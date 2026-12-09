@@ -116,6 +116,15 @@ SCREEN_TRACE = os.environ.get("SNOOPY_SCREEN_TRACE", "0") == "1"  # log every de
 # ── Understanding (see docs/UNDERSTANDING_DESIGN.md) ──────────────────
 # Nothing is sent to a model unless OPENAI_API_KEY is set.
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
+# Recordings are transcribed as they finish unless this is "0"; with it off
+# they are kept, and transcribed only when you ask.
+TRANSCRIBE = os.environ.get("SNOOPY_TRANSCRIBE", "1") != "0"
+# Recordings are transcribed by ElevenLabs (its free plan covers 4.5 hours
+# a month).
+ELEVENLABS_API_KEY = os.environ.get("ELEVENLABS_API_KEY", "")
+# Hours of audio a month sent to ElevenLabs; past this Snoopy stops
+# transcribing until next month, so it stays inside the free plan.
+ELEVENLABS_MONTHLY_HOURS = float(os.environ.get("SNOOPY_ELEVENLABS_MONTHLY_HOURS", "4"))
 UNDERSTAND_MODEL = os.environ.get("SNOOPY_UNDERSTAND_MODEL", "gpt-6-luna")
 # Every model call's exact input and output, kept as fine-tuning data.
 SFT_DIR = DATA_DIR / "sft"
