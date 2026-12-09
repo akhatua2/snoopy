@@ -47,6 +47,7 @@ def test_continuing_a_closed_activity_is_noted():
 
 def test_activity_load_keeps_high_links_and_skips_unknown():
     import json
+
     from snoopy.understand.mid import Activity
     a = Activity.load(json.dumps({"title": "t", "summary": "s", "kind": "doing", "row": "r1",
                                   "led": [{"at": 1, "title": "x"}], "came": [], "later": 1}))

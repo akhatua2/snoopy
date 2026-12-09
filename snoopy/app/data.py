@@ -298,7 +298,8 @@ def thread(conn: sqlite3.Connection, now: float, n_days: int = 3) -> dict:
         stretches = _nest_during(ps)
         for st in stretches:   # a link on something small shows on the step it happened in
             st["led"] = [*st.get("led", []), *(x for d in st["during"] for x in d.get("led", []))]
-            st["came"] = [*st.get("came", []), *(x for d in st["during"] for x in d.get("came", []))]
+            st["came"] = [*st.get("came", []),
+                          *(x for d in st["during"] for x in d.get("came", []))]
         fg = [p for p in ps if p["minutes"] >= 2] or ps
         day = meta.get("day") or (dt.datetime.fromtimestamp(ps[0]["start"])
                                   - dt.timedelta(hours=4)).date().isoformat()

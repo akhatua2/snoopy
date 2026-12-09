@@ -239,11 +239,13 @@ class TestOuraCollector:
 
 def test_start_day_backfills_from_last_stored(db):
     from datetime import date
+
     from snoopy.collectors.oura import _start_day
     today = date(2026, 12, 9)
     assert _start_day(db, today) == date(2026, 11, 9)  # nothing stored: 30 days back
     conn = db._ensure_conn()
-    conn.execute("INSERT INTO oura_daily (timestamp, day, first_seen, last_seen) VALUES (0, '2026-07-23', 0, 0)")
+    conn.execute("INSERT INTO oura_daily (timestamp, day, first_seen, last_seen)"
+                 " VALUES (0, '2026-07-23', 0, 0)")
     conn.commit()
     assert _start_day(db, today) == date(2026, 7, 21)
 

@@ -34,7 +34,8 @@ def test_capped_out_page_still_counts():
 
 def test_people_and_apps_need_a_record():
     it = _item([], who=["Dan", "Zora Wang", "me"], apps=["Slack", "Figma"])
-    got = [(p["kind"], p["detail"]) for p in fidelity.item_problems(LINES, ["Chrome Zora's doc"], it)]
+    got = [(p["kind"], p["detail"])
+           for p in fidelity.item_problems(LINES, ["Chrome Zora's doc"], it)]
     assert got == [("app", "Figma")]
     it = _item([], who=["Priya"])
     assert fidelity.item_problems(LINES, [], it)[0]["detail"] == "Priya"
@@ -58,7 +59,8 @@ def _chat(conn, sent, text, key):
 
 def test_chat_time_against_its_notification(conn):
     conn.execute("INSERT INTO notification_events (timestamp, app_name, content_preview)"
-                 " VALUES (1000.0, 'com.tinyspeck.slackmacgap', 'LTI: Dan: are we still on for lunch')")
+                 " VALUES (1000.0, 'com.tinyspeck.slackmacgap',"
+                 " 'LTI: Dan: are we still on for lunch')")
     _chat(conn, 1000.0 - 30, "are we still on for lunch today", "slack|a|b|970|x")
     assert fidelity.chat_time_problems(conn, 0, 100000) == []
     conn.execute("DELETE FROM chat_messages")

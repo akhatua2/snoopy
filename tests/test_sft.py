@@ -46,7 +46,8 @@ def test_a_broken_disk_never_breaks_the_call(monkeypatch, tmp_path):
 def test_provider_keeps_each_successful_call(monkeypatch):
     p = OpenAIProvider(api_key="k", model="gpt-6-luna")
     monkeypatch.setattr(p, "_post", lambda body: {
-        "output": [{"type": "message", "content": [{"type": "output_text", "text": '{"ok": true}'}]}],
+        "output": [{"type": "message",
+                    "content": [{"type": "output_text", "text": '{"ok": true}'}]}],
         "usage": {"input_tokens": 5, "output_tokens": 1}})
     assert p.json("hi", {"type": "object"}, "probe", [b"img"]) == {"ok": True}
     [row] = _rows(config.SFT_DIR, "probe")
