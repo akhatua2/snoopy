@@ -51,7 +51,8 @@ def group_name(members: list[str]) -> str:
 def open_store(path: Path | None = None) -> sqlite3.Connection:
     """Read-only, so WhatsApp's own writes are never in the way. Raises
     sqlite3.Error when the file can't be opened (no Full Disk Access)."""
-    conn = sqlite3.connect(f"file:{path or STORE}?mode=ro", uri=True, timeout=5, check_same_thread=False)
+    conn = sqlite3.connect(f"file:{path or STORE}?mode=ro", uri=True, timeout=5,
+                           check_same_thread=False)
     conn.execute("SELECT 1 FROM ZWAMESSAGE LIMIT 1")
     return conn
 

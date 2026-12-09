@@ -40,7 +40,8 @@ SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS high_rows (
     uid     TEXT PRIMARY KEY,
     closed  INTEGER NOT NULL DEFAULT 0,
-    data    TEXT NOT NULL            -- {day, title, headline, kind, people, links: [{to, why, seen}]}
+    -- data is {day, title, headline, kind, people, links: [{to, why, seen}]}
+    data    TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS high_days (
     day   TEXT PRIMARY KEY,          -- YYYY-MM-DD, the day you woke up on

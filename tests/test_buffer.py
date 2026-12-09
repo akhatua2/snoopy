@@ -37,7 +37,8 @@ class TestEventBuffer:
 
     def test_push_many(self, buf, db):
         events = [
-            Event("system_events", ["timestamp", "event_type", "details"], (time.time(), "wake", str(i)))
+            Event("system_events", ["timestamp", "event_type", "details"],
+                  (time.time(), "wake", str(i)))
             for i in range(10)
         ]
         buf.push_many(events)

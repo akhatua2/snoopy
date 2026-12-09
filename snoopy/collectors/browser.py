@@ -119,7 +119,8 @@ class BrowserCollector(BaseCollector):
                  lambda b=browser, h=hist, k=key: self._collect_chromium_searches(b, h, k)),
                 (key, " downloads",
                  lambda b=browser, h=hist, k=key: self._collect_chromium_downloads(b, h, k)),
-                (key, " bookmarks", lambda b=browser, m=bm, k=key: self._collect_bookmarks(b, m, k)),
+                (key, " bookmarks",
+                 lambda b=browser, m=bm, k=key: self._collect_bookmarks(b, m, k)),
             ]
         tasks += [("safari", "", self._collect_safari), ("firefox", "", self._collect_firefox)]
         sources = {key: hist for key, _b, hist, _m in chromium}

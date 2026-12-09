@@ -99,6 +99,7 @@ class TestLocationCollector:
 
 def test_wifi_lines(tmp_path):
     import sqlite3
+
     from snoopy.understand import slices
     with Database(tmp_path / "t.db") as d:
         d.batch_insert("wifi_events", ["timestamp", "ssid", "hotspot"],

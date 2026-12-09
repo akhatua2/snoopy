@@ -2,10 +2,10 @@
 import sqlite3
 import time
 
+from snoopy.buffer import EventBuffer
 from snoopy.collectors import whatsapp_db
 from snoopy.collectors.whatsapp import WhatsAppCollector
 from snoopy.db import Database
-from snoopy.buffer import EventBuffer
 from snoopy.understand import slices
 
 E = whatsapp_db.EPOCH
@@ -114,13 +114,15 @@ def test_senders_named_from_contacts_then_push_names(tmp_path):
     c = _store(tmp_path / "s.sqlite")
     c.executescript("""
     INSERT INTO ZWAPROFILEPUSHNAME VALUES ('9@lid', 'Kay'), ('a@s', 'amy!');
-    INSERT INTO ZWAGROUPMEMBER VALUES (13, 2, '', '9@lid', 1), (14, 2, '', '15550001@s.whatsapp.net', 1),
+    INSERT INTO ZWAGROUPMEMBER VALUES (13, 2, '', '9@lid', 1),
+                                      (14, 2, '', '15550001@s.whatsapp.net', 1),
                                       (15, 2, '', '7@lid', 1);
     UPDATE ZWAGROUPMEMBER SET ZCONTACTNAME = '' WHERE Z_PK = 11;
     """)
     book = sqlite3.connect(tmp_path / "ContactsV2.sqlite")
-    book.executescript("""CREATE TABLE ZWAADDRESSBOOKCONTACT (ZWHATSAPPID TEXT, ZLID TEXT, ZFULLNAME TEXT);
-                          INSERT INTO ZWAADDRESSBOOKCONTACT VALUES ('a@s', NULL, 'Amy Ng');""")
+    book.executescript("""
+        CREATE TABLE ZWAADDRESSBOOKCONTACT (ZWHATSAPPID TEXT, ZLID TEXT, ZFULLNAME TEXT);
+        INSERT INTO ZWAADDRESSBOOKCONTACT VALUES ('a@s', NULL, 'Amy Ng');""")
     book.commit()
     for pk, member in ((1, 11), (2, 13), (3, 14), (4, 15)):
         _add(c, pk, 2, "hi", 1000.0 + pk, member=member)
