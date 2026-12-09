@@ -1,9 +1,26 @@
-# Agent brief: install Snoopy on this Mac
+# Agent brief: Snoopy on this Mac
 
-You're installing Snoopy (macOS activity logger, github.com/akhatua2/snoopy)
-for the user you're talking to. Make it effortless: they should only have
-to click what macOS requires and make one choice. Don't judge or mention how
+You're helping the user you're talking to with Snoopy (macOS activity
+logger, github.com/akhatua2/snoopy): installing it, fixing it, updating it,
+sending a fix, or removing it. Make it effortless: they should only have to
+click what macOS requires and make the choices that are theirs. They will
+never open a terminal; you run everything. Don't judge or mention how
 technical they are.
+
+## Start here
+
+Work out where they are, then go to that section:
+
+```bash
+test -d ~/snoopy/.git && echo cloned; launchctl list | grep com.snoopy
+```
+
+- Not cloned or not running, and they want Snoopy: **Install**.
+- Something seems wrong, or they pasted a problem from Snoopy: **Fix**.
+- They want the latest version: **Update**.
+- They want it gone: **Remove**.
+- An idea or feedback, not a problem: **Report** it, labelled as an idea.
+- Unclear: ask in one short question.
 
 ## Rules
 
@@ -16,11 +33,11 @@ technical they are.
   Snoopy's menu-bar panel.
 - Never click/approve macOS permission dialogs or change System Settings. No
   `sudo`. Don't edit `.env`.
-- Prefix every shell command after step 3 with
+- Prefix every shell command after Install step 3 with
   `export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH" &&` (fresh installs
   aren't on PATH).
 
-## Steps
+## Install
 
 1. **Preflight.** `sw_vers -productVersion && uname -m && df -h ~ | tail -1`.
    Require `arm64`; on Intel, stop (unsupported). Need ~3 GB free.
@@ -47,7 +64,7 @@ technical they are.
 
 6. **Install.** `cd ~/snoopy && uv run snoopy install`. It builds
    `~/Applications/Snoopy.app`, loads LaunchAgents and shows a cat in the menu
-   bar. On failure it names a log; read it and fix.
+   bar. On failure it names a log; read it and go to **Fix**.
    Verify: `launchctl list | grep com.snoopy` lists `com.snoopy.daemon` and
    `com.snoopy.menubar`.
    Ignore its `~/.zshrc` hint unless they ask (only matters for Terminal users).
@@ -95,28 +112,87 @@ in the panel means the credit hasn't landed yet; wait a minute and Check
 again. Page layouts change: if a button isn't where you said, ask what they
 see and adapt.
 
-## Troubleshooting
+## Fix
 
-- Logs in `~/snoopy/data/`: `snoopy.stderr.log` (recorder),
-  `menubar.stderr.log` (panel), `model.log` (Local download).
-- Reset: `cd ~/snoopy && uv run snoopy uninstall`, then step 6.
-- If a fix would touch system settings, don't; explain the problem to them.
+1. Look before changing anything:
+   ```bash
+   cd ~/snoopy && uv run snoopy status; uv run snoopy health
+   ```
+   Logs in `~/snoopy/data/`: `snoopy.stderr.log` (recorder),
+   `menubar.stderr.log` (panel), `model.log` (Local download). Read the
+   recent errors, not whole files.
+2. Fix the cheapest way that works, in this order:
+   - A permission or setting: tell them exactly what to click. Snoopy's
+     orange strip over Today usually has a button that opens the right page.
+   - Not running, or the folder was moved: `cd ~/snoopy && uv run snoopy install`
+     (safe to repeat).
+   - Out of date: **Update**, then check again.
+   - A real bug in Snoopy's code: fix it on a branch,
+     `git -C ~/snoopy switch -c fix/<short-name>`, following CONTRIBUTING.md
+     (fix the cause, keep it small, add a test). Then
+     `cd ~/snoopy && uv run pytest -q && uv run snoopy install`, and confirm
+     the problem is gone. Their Snoopy now runs the fix; offer **Send a fix**.
+3. Never fix by touching system settings, `sudo`, `.env` or their data.
+4. Stuck, or you had to work around something odd: offer to **Report** it,
+   even if it now works, so the next person doesn't hit it.
 
-## Reporting a problem
+## Update
 
-If a step still fails after a reasonable attempt to fix it, offer to report it
-so it gets fixed. If you found the cause, include the fix you'd propose, following
-CONTRIBUTING.md:
-accepted fixes are rewarded, so tell them, and ask if
-they want their name credited. Never ask for payment details.
+```bash
+cd ~/snoopy && git status --porcelain && git branch --show-current
+```
 
-If the problem exposes private data, don't post it anywhere public; use the
-no-GitHub route below so it goes to the maintainer privately.
+- On a `fix/...` branch: `git switch main` first. Keep the branch; if their
+  fix was merged upstream, delete it after the pull.
+- Uncommitted changes you didn't make: ask before touching them.
 
-The issue is public, so:
+```bash
+cd ~/snoopy && git pull --ff-only && uv sync && uv run snoopy install
+```
 
-1. Draft it with only what's needed: macOS version, chip, the step number,
-   the command, and the error lines. Add what you tried.
+Rebuilding the app can make macOS forget some permissions. If the cat's
+orange strip asks for one, walk them through allowing it again. If their own
+fix isn't upstream yet, offer to reapply it: `git switch fix/<name> && git
+rebase main`, then reinstall.
+
+## Send a fix
+
+Ask first; it's theirs to send. Mention that accepted fixes are rewarded
+(see CONTRIBUTING.md) and ask whether they want their name credited. Never
+ask for payment or contact details. Write the commit and PR the way
+CONTRIBUTING.md says. Then the easiest route they can take:
+
+- `gh auth status` succeeds:
+  ```bash
+  cd ~/snoopy && gh repo fork --remote --remote-name fork && \
+    git push -u fork HEAD && gh pr create -R akhatua2/snoopy --fill
+  ```
+  Give them the PR link.
+- No `gh`: save the change and a short note on what was wrong and how you
+  checked it:
+  `git -C ~/snoopy format-patch main --stdout > ~/Desktop/snoopy-fix.patch`.
+  Tell them to send that file to whoever shared Snoopy with them.
+
+## Remove
+
+```bash
+cd ~/snoopy && uv run snoopy uninstall
+```
+
+This stops Snoopy and removes the app, but keeps what it recorded in
+`~/snoopy/data`. Deleting that, or the whole `~/snoopy` folder, is permanent:
+say so plainly and do it only if they clearly ask.
+
+## Report
+
+For a problem you couldn't fix, a workaround worth knowing, or an idea.
+
+If it exposes private data, never post it publicly: use the no-GitHub route
+so it goes to the maintainer privately. Otherwise the issue is public, so:
+
+1. Draft it with only what's needed: macOS version, chip, what they were
+   doing, the command, and the error lines. Add what you tried, and the
+   fix you'd propose if you found the cause.
 2. Strip anything personal: replace `/Users/<name>` with `~`, and leave out
    emails, names, keys, hostnames, window titles, app or site names, and
    anything else from `~/snoopy/data/` that isn't the error itself. Never

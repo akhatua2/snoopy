@@ -74,6 +74,8 @@ First run: curl -fsSL https://raw.githubusercontent.com/akhatua2/snoopy/main/doc
 Then follow those steps, one at a time.
 ```
 
+The same works later: change the first line to "Snoopy isn't working right" or "Update Snoopy".
+
 <br/>
 
 ## Thanks
