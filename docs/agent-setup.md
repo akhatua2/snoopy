@@ -105,7 +105,14 @@ see and adapt.
 ## Reporting a problem
 
 If a step still fails after a reasonable attempt to fix it, offer to report it
-so it gets fixed. The issue is public, so:
+so it gets fixed. If you found the cause, include the fix you'd propose:
+accepted fixes are rewarded (see CONTRIBUTING.md), so tell them, and ask if
+they want their name credited. Never ask for payment details.
+
+If the problem exposes private data, don't post it anywhere public; use the
+no-GitHub route below so it goes to the maintainer privately.
+
+The issue is public, so:
 
 1. Draft it with only what's needed: macOS version, chip, the step number,
    the command, and the error lines. Add what you tried.
