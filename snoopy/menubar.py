@@ -1466,6 +1466,8 @@ class StatusBarController(NSObject):
         self._peek_until = time.monotonic() + cat_icon.PEEK_DURATION if self._running else 0.0
         self._wake_until = 0.0
         self._icon_key = None
+        self._tick = self._nap = None  # the cat's clock: one of them runs
+        self._mouse_watch: list = []   # mouse monitors, while the cat naps
         self._setup_asked: set[str] = set()   # Allow clicked this session
         self._setup_perms: list = []
         self._summary = None  # the checklist's Summaries row, made when first shown
@@ -1484,9 +1486,11 @@ class StatusBarController(NSObject):
         NSNotificationCenter.defaultCenter().addObserver_selector_name_object_(
             self, "panelLostFocus:", AppKit.NSWindowDidResignKeyNotification, self._panel
         )
-        NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
-            1.0 / _FPS, self, "animate:", None, True
-        )
+        # The cat's clock is started by _animate, which lets it nap while
+        # the cat holds still and wakes it when that changes.
+        AppKit.NSWorkspace.sharedWorkspace().notificationCenter().addObserver_selector_name_object_(
+            self, "motionSettingChanged:",
+            AppKit.NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification, None)
         NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
             5.0, self, "checkDaemon:", None, True
         )
@@ -1858,16 +1862,76 @@ class StatusBarController(NSObject):
             t = max(0.0, t - 1.0)  # pose(PEEK) hands over to idle at t=1
         elif state == cat_icon.IDLE and self._state_from == cat_icon.WAKE:
             t = max(0.0, t - cat_icon.WAKE_DURATION)
-        p = cat_icon.pose(state, t, reduce_motion=_reduce_motion(), gaze=self._gaze(now))
+        reduce, gaze = _reduce_motion(), self._gaze(now)
+        p = cat_icon.pose(state, t, reduce_motion=reduce, gaze=gaze)
 
         key = p.key()
         if key != self._icon_key:
             self._icon_key = key
             self._item.button().setImage_(cat_icon.render(p, mono=True, height=18))
-        if self._panel.isVisible():
+        panel_open = self._panel.isVisible()
+        if panel_open:
             self._snoopy_sw.setNeedsDisplay_(True)  # the knob cat blinks and breathes
             if not self._model_strip.isHidden() and self._setup_key is None:
                 self._update_model_strip()  # its bar fills and its cat reads
+        # The idle cat with nothing else going on: its frames are known ahead,
+        # so the clock can nap, and only the mouse (which it follows) wakes it.
+        still = (state == cat_icon.IDLE and self._pill.state == rec_pill.IDLE
+                 and not panel_open and (gaze is None or reduce))
+        self._watch_mouse(still and not reduce)
+        self._next_tick(cat_icon.idle_still_for(t, _FPS, reduce) if still else 0.0)
+
+    @objc.python_method
+    def _next_tick(self, nap: float):
+        """Tick _FPS times a second, or, when nothing will change for `nap`
+        seconds, sleep until then. A ticking cat woke the panel 12 times a
+        second, though the idle cat's frame changes on about one tick in five."""
+        every = NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_
+        if nap <= 1.0 / _FPS:
+            if self._nap is not None:
+                self._nap.invalidate()
+                self._nap = None
+            if self._tick is None:
+                self._tick = every(1.0 / _FPS, self, "animate:", None, True)
+            return
+        if self._tick is not None:
+            self._tick.invalidate()
+            self._tick = None
+        if self._nap is not None:
+            self._nap.invalidate()
+        self._nap = every(nap, self, "animate:", None, False)
+
+    @objc.python_method
+    def _watch_mouse(self, on: bool):
+        """While the cat sits still, the first move of the mouse wakes it to
+        look; then it ticks again and stops listening, so moving the mouse
+        costs nothing extra."""
+        if on and not self._mouse_watch:
+            mask = (AppKit.NSEventMaskMouseMoved | AppKit.NSEventMaskLeftMouseDragged
+                    | AppKit.NSEventMaskRightMouseDragged | AppKit.NSEventMaskOtherMouseDragged)
+
+            def moved(_event):  # over other apps
+                self._animate()
+
+            def moved_here(event):  # over Snoopy's own windows
+                self._animate()
+                return event
+
+            self._mouse_watch = [
+                AppKit.NSEvent.addGlobalMonitorForEventsMatchingMask_handler_(mask, moved),
+                AppKit.NSEvent.addLocalMonitorForEventsMatchingMask_handler_(mask, moved_here),
+            ]
+        elif not on and self._mouse_watch:
+            for monitor in self._mouse_watch:
+                AppKit.NSEvent.removeMonitor_(monitor)
+            self._mouse_watch = []
+
+    @objc.python_method
+    def _wake(self):
+        """Something other than the clock changed the cat or the pill: draw
+        it now instead of at the end of a nap."""
+        if self._nap is not None:
+            self._animate()
 
     # ── Record pill ─────────────────────────────────────────────────────
 
@@ -2003,6 +2067,7 @@ class StatusBarController(NSObject):
             self._calls.stopped_by_you()
             audio.stop()
         self._update_pill(now)
+        self._wake()
 
     def callCheck_(self, _timer):
         """Start recording when a call takes the mic, stop when it ends."""
@@ -2041,6 +2106,7 @@ class StatusBarController(NSObject):
             self._pill.recording_changed(False, now)
         if what:
             self._update_pill(now)
+            self._wake()
 
     @objc.typedSelector(b"v@:@")
     def audioLevel_(self, note):
@@ -2053,6 +2119,7 @@ class StatusBarController(NSObject):
         # restart; pick it up. Stragglers right after a stop don't count.
         if self._pill.state in (rec_pill.IDLE, rec_pill.NUDGE) and now - self._stopped_at > 3:
             self._pill.recording_changed(True, now)
+            self._wake()
         if self._pill.state == rec_pill.RECORDING:
             self._pill.push_level(level)
             # Draw each level as it arrives, not on the slower animation clock.
@@ -2062,6 +2129,7 @@ class StatusBarController(NSObject):
     def audioState_(self, note):
         if str(note.object()) in ("stopped", "denied"):
             self._pill.recording_changed(False, time.monotonic())
+            self._wake()
 
     @objc.typedSelector(b"v@:@")
     def audioPing_(self, _timer):
@@ -2070,6 +2138,11 @@ class StatusBarController(NSObject):
     @objc.typedSelector(b"v@:@")
     def meetingStarted_(self, _note):
         self._pill.nudge(time.monotonic())
+        self._wake()
+
+    @objc.typedSelector(b"v@:@")
+    def motionSettingChanged_(self, _note):
+        self._wake()
 
     # ── Panel content ───────────────────────────────────────────────────
 
@@ -2228,7 +2301,9 @@ class StatusBarController(NSObject):
         if stats.events_today is None:
             stats.events_today = self._stats.events_today
         self._stats = stats
-        self._problems = stats.problems if self._running else ()
+        was, self._problems = self._problems, stats.problems if self._running else ()
+        if self._problems != was:
+            self._wake()
         if self._panel.isVisible():
             self._update_header()
             self._place_panel()
@@ -2301,6 +2376,8 @@ class StatusBarController(NSObject):
             self._refresh_stats_async(counts=False)
         if not self._running:
             self._problems = ()
+        if self._running != was:
+            self._wake()
         if self._panel.isVisible():
             self._update_training_ui()
             self._update_header()
