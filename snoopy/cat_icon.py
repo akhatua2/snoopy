@@ -251,13 +251,13 @@ def _ear_path(points, origin, rot, scale):
     return path
 
 
-def _draw(p: Pose, mono: bool) -> None:
+def _draw(p: Pose, mono: bool, tile: bool = True) -> None:
     import AppKit
 
     ctx = AppKit.NSGraphicsContext.currentContext()
     fg = _color((0, 0, 0)) if mono else _color(_CREAM)
 
-    if not mono:
+    if not mono and tile:
         _color(_INK).set()
         AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
             ((16, 16), (480, 480)), 108, 108
@@ -342,11 +342,12 @@ def _draw(p: Pose, mono: bool) -> None:
         AppKit.NSBezierPath.bezierPathWithOvalInRect_(((bx - br, by - br), (2 * br, 2 * br))).fill()
 
 
-def render(p: Pose, *, mono: bool, height: float):
-    """NSImage of the cat. mono=True gives a menu-bar template image."""
+def render(p: Pose, *, mono: bool, height: float, tile: bool = True):
+    """NSImage of the cat. mono=True gives a menu-bar template image;
+    tile=False gives the cream cat alone, cropped like the menu-bar one."""
     import AppKit
 
-    vx, vy, vw, vh = MONO_VIEWBOX if mono else (0, 0, 512, 512)
+    vx, vy, vw, vh = MONO_VIEWBOX if mono or not tile else (0, 0, 512, 512)
     scale = height / vh
     size = (vw * scale, height)
 
@@ -355,7 +356,7 @@ def render(p: Pose, *, mono: bool, height: float):
         xf.scaleBy_(scale)
         xf.translateXBy_yBy_(-vx, -vy)
         xf.concat()
-        _draw(p, mono)
+        _draw(p, mono, tile)
         return True
 
     img = AppKit.NSImage.imageWithSize_flipped_drawingHandler_(size, True, handler)
