@@ -15,7 +15,7 @@
 <br/>
 
 <p align="center">
-  <img src="assets/readme/ask-anything.png" alt="Ask it anything. What you promised someone, the article you half remember, where you left off on a bug, yesterday at a glance, and one-click call recording." />
+  <img src="assets/readme/ask.png" alt="Ask it anything. What you promised someone, the article you half remember, where you left off on a bug, yesterday at a glance, and one-click call recording." />
 </p>
 
 <br/>
