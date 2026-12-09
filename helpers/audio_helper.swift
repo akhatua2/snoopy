@@ -2,11 +2,12 @@
 //
 // macOS asks for the microphone (and for "system audio recording") on behalf
 // of an app bundle that says why, so this runs as AudioHelper.app. The menu
-// bar starts it once and it waits in the background, warmed up with the mic
-// OFF, so a click starts recording at once instead of after seconds of
-// loading:
+// bar starts it once and it waits in the background holding nothing: the
+// audio engine and the system-sound tap are made when a recording starts and
+// let go when it stops, so waiting costs no CPU:
 //
 //   open -g -a AudioHelper.app --args serve /path/to/audio [<day>/<stem>]
+//   open -g -n -a AudioHelper.app --args auth mic|sys   (only asks, then quits)
 //
 // (the optional last argument starts a recording right away, for when the
 // first click is what launches it). Each recording is two files, so your
@@ -160,11 +161,14 @@ var announced = false
 
 // ── Microphone ──────────────────────────────────────────────────────────
 
-let engine = AVAudioEngine()   // created at launch: this is the slow part
+// Made per recording: an engine kept open between recordings keeps Core Audio
+// busy answering its device-format questions, even with the mic off.
+var engine: AVAudioEngine?
 var micFile: AVAudioFile?
 
 func startMic(_ s: Session) -> Bool {
-    let input = engine.inputNode
+    let e = AVAudioEngine()
+    let input = e.inputNode
     let hw = input.outputFormat(forBus: 0)
     guard hw.channelCount > 0, hw.sampleRate > 0 else { log("no mic input"); return false }
     // Record mono: aggregate inputs can hand over several channels.
@@ -192,24 +196,26 @@ func startMic(_ s: Session) -> Bool {
         micFrames += Int(one.frameLength); micLevel = l
         levelLock.unlock()
     }
-    do { try engine.start() } catch {
+    do { try e.start() } catch {
         input.removeTap(onBus: 0)
         micFile = nil
         log("mic engine failed: \(error)")
         return false
     }
+    engine = e
     return true
 }
 
 func stopMic() {
-    engine.inputNode.removeTap(onBus: 0)
-    engine.stop()
+    engine?.inputNode.removeTap(onBus: 0)
+    engine?.stop()
+    engine = nil
     micFile = nil   // closing the file finishes it
 }
 
 // ── System sound (Core Audio process tap) ───────────────────────────────
-// The tap and its private aggregate device are made while waiting (that
-// takes about a second); recording only starts and stops the device.
+// The tap and its private aggregate device are made when a recording starts
+// and destroyed when it stops.
 
 var tapID = AudioObjectID(kAudioObjectUnknown)
 var aggID = AudioObjectID(kAudioObjectUnknown)
@@ -359,6 +365,7 @@ func stopRecording(_ status: String) {
     session = nil
     if hasMic { stopMic() }
     if hasSys { stopSys() }
+    destroyTap()
     let end = Date().timeIntervalSince1970
     let mic = hasMic, sys = hasSys
     levelLock.lock()
@@ -450,8 +457,25 @@ if args.count == 6, args[1] == "clean" {
     log(String(format: "clean %@ in %.1fs", ran ? "removed echo" : "leveled only", Date().timeIntervalSince(t)))
     exit(0)
 }
+// `auth mic` and `auth sys` only ask (the setup checklist's Allow), then quit.
+if args.count == 3, args[1] == "auth" {
+    if args[2] == "mic" {
+        AVCaptureDevice.requestAccess(for: .audio) { _ in exit(0) }
+        RunLoop.main.run()
+    }
+    // macOS asks for system audio the first time a tap's device runs.
+    if makeTap(), AudioDeviceCreateIOProcIDWithBlock(&ioProc, aggID, sysQueue, { _, _, _, _, _ in }) == noErr,
+       let p = ioProc {
+        AudioDeviceStart(aggID, p)
+        Thread.sleep(forTimeInterval: 0.5)
+        AudioDeviceStop(aggID, p)
+        AudioDeviceDestroyIOProcID(aggID, p)
+    }
+    destroyTap()
+    exit(0)
+}
 guard args.count >= 3, args[1] == "serve" else {
-    log("usage: audio_helper serve <audio dir> [<day>/<stem>] | level <in> <out>")
+    log("usage: audio_helper serve <audio dir> [<day>/<stem>] | level <in> <out> | auth mic|sys")
     exit(2)
 }
 let root = URL(fileURLWithPath: args[2], isDirectory: true)
@@ -482,14 +506,7 @@ Timer.scheduledTimer(withTimeInterval: 1.0 / 24.0, repeats: true) { _ in
     if announced { post("com.snoopy.audio.level", String(format: "%.3f", l)) }
 }
 
-// Warm up with the mic off (loading the audio engine and making the tap is
-// the slow part), but only once the mic is allowed: before that, touching it
-// would put a permission prompt up at login instead of on the first click.
 DispatchQueue.main.async {
-    if micAllowed && session == nil {
-        _ = engine.inputNode.outputFormat(forBus: 0)
-        _ = makeTap()
-    }
     if args.count >= 4 { startRecording(args[3]) }
 }
 RunLoop.main.run()

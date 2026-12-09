@@ -184,3 +184,92 @@ def snoopy_switch(origin) -> KnobSwitch:
 def camera_switch(origin) -> KnobSwitch:
     return KnobSwitch.alloc().initWithOrigin_knob_tip_(
         origin, lambda _on, _t, off: camera_knob(off), "Camera")
+
+
+class ChoiceToggle(AppKit.NSView):
+    """A pill of labels with a cream knob that springs to the one picked.
+    Nothing is picked at first; the knob fades in on the first pick."""
+
+    SEG_W, H = 76.0, 22.0
+
+    def initWithOrigin_labels_(self, origin, labels):
+        size = (2 + self.SEG_W * len(labels) + 2, self.H)
+        self = objc.super(ChoiceToggle, self).initWithFrame_((origin, size))
+        if self is None:
+            return None
+        self.labels = list(labels)
+        self.pick: int | None = None
+        self.came_from = 0.0
+        self.changed = -99.0
+        self.on_pick = None
+        self._fast = None
+        return self
+
+    def isFlipped(self):
+        return True
+
+    def acceptsFirstMouse_(self, _event):
+        return True
+
+    @objc.python_method
+    def _at(self) -> float:
+        """Where the knob is now, in segments."""
+        if self.pick is None:
+            return 0.0
+        k = spring((time.monotonic() - self.changed) / SLIDE_S)
+        return self.came_from + (self.pick - self.came_from) * k
+
+    @objc.python_method
+    def set_pick(self, i: int | None, animate: bool = True):
+        if i == self.pick:
+            return
+        self.came_from = self._at() if self.pick is not None else (i or 0)
+        self.pick = i
+        self.changed = time.monotonic() if animate else -99.0
+        self.setNeedsDisplay_(True)
+        if animate and self._fast is None:
+            every = AppKit.NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_
+            self._fast = every(1.0 / 60, self, "frame:", None, True)
+
+    def frame_(self, timer):
+        self.setNeedsDisplay_(True)
+        if time.monotonic() - self.changed > SLIDE_S:
+            timer.invalidate()
+            self._fast = None
+
+    def resetCursorRects(self):
+        self.addCursorRect_cursor_(self.bounds(), AppKit.NSCursor.pointingHandCursor())
+
+    def mouseDown_(self, event):
+        x = self.convertPoint_fromView_(event.locationInWindow(), None).x
+        i = int(min(len(self.labels) - 1, max(0, (x - 2) // self.SEG_W)))
+        self.set_pick(i)
+        if self.on_pick:
+            self.on_pick(i)
+
+    def drawRect_(self, _rect):
+        w, h = self.bounds().size
+        _fill_round(0, 0, w, h, h / 2, AppKit.NSColor.colorWithWhite_alpha_(1, 0.08))
+        if self.pick is not None:
+            appear = ease((time.monotonic() - self.changed) / FADE_S) \
+                if self.came_from == self.pick else 1.0
+            x = 2 + self._at() * self.SEG_W
+            AppKit.NSGraphicsContext.saveGraphicsState()
+            shadow = AppKit.NSShadow.alloc().init()
+            shadow.setShadowColor_(AppKit.NSColor.colorWithWhite_alpha_(0, 0.35 * appear))
+            shadow.setShadowBlurRadius_(2)
+            shadow.setShadowOffset_((0, -1))
+            shadow.set()
+            _fill_round(x, 2, self.SEG_W, h - 4, (h - 4) / 2, _rgb(_CREAM, appear))
+            AppKit.NSGraphicsContext.restoreGraphicsState()
+        for i, label in enumerate(self.labels):
+            on = i == self.pick
+            font = AppKit.NSFont.systemFontOfSize_weight_(
+                11, AppKit.NSFontWeightMedium if on else AppKit.NSFontWeightRegular)
+            colour = _rgb(_INK) if on else AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(
+                235 / 255, 235 / 255, 245 / 255, 0.62)
+            text = AppKit.NSAttributedString.alloc().initWithString_attributes_(
+                label, {AppKit.NSFontAttributeName: font,
+                        AppKit.NSForegroundColorAttributeName: colour})
+            tw, th = text.size()
+            text.drawAtPoint_((2 + i * self.SEG_W + (self.SEG_W - tw) / 2, (h - th) / 2))

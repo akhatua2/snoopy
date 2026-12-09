@@ -24,6 +24,7 @@ import sys
 import threading
 import time
 import warnings
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -164,6 +165,11 @@ def gather_rows(conn: sqlite3.Connection, now: float, day_offset: int = 0) -> li
     if high:
         return high
     rows = day.rows_for(conn, d, now)
+    if not rows:
+        try:
+            return raw_rows(conn, d, now, day_offset == 0)
+        except sqlite3.Error:  # no logs of that kind yet
+            return []
     cur = day.now_row(rows) if day_offset == 0 else None
     rows.sort(key=lambda r: (r is cur, r.last_on))
     return [TimelineRow("now" if r is cur else datetime.fromtimestamp(r.last_on).strftime("%-I:%M"),
@@ -173,6 +179,52 @@ def gather_rows(conn: sqlite3.Connection, now: float, day_offset: int = 0) -> li
 
 
 _NOW_S = 15 * 60  # the row you were on this recently is the "now" row
+RAW_S = 10 * 60   # without summaries, one row per this much time
+_RAW_MIN_S = 60   # a stretch with less use than this isn't worth a row
+
+
+def raw_rows(conn: sqlite3.Connection, d, now: float, today: bool) -> list[TimelineRow]:
+    """The timeline without summaries: for every ten minutes, the window seen
+    most in its screenshots, the apps you used and the last screenshot. With
+    no screenshots (no Screen Recording) it's just the apps, by time in them."""
+    start = datetime.combine(d, datetime.min.time()).timestamp()
+    # The next midnight, not start + 24 h: DST days are 23 or 25 hours long.
+    end = min(now, datetime.combine(d + timedelta(days=1), datetime.min.time()).timestamp())
+    shots: dict[int, list] = {}
+    for ts, app, title, path in conn.execute(
+            "SELECT timestamp, app_name, window_title, path FROM screen_frames"
+            " WHERE timestamp >= ? AND timestamp < ? AND path IS NOT NULL ORDER BY timestamp",
+            (start, end)):
+        if app:
+            shots.setdefault(int((ts - start) // RAW_S), []).append(
+                (app, (title or "").strip(), path))
+    used: dict[int, Counter] = {}
+    for ts, app, secs in conn.execute(
+            "SELECT timestamp, app_name, duration_s FROM window_events"
+            " WHERE timestamp >= ? AND timestamp < ? AND app_name IS NOT NULL", (start, end)):
+        used.setdefault(int((ts - start) // RAW_S), Counter())[app] += secs or 0
+    kept = sorted(b for b in set(shots) | set(used)
+                  if b in shots or sum(used[b].values()) >= _RAW_MIN_S)
+    hours = datetime.fromtimestamp(end).hour + 1 if today else 24
+    out = []
+    for b in kept:
+        fs = shots.get(b, [])
+        apps = Counter(f[0] for f in fs) or used[b]
+        names = [a for a, _ in apps.most_common(3)]
+        windows = Counter((t, a) for a, t, _ in fs if t and t != a)
+        if windows:
+            (title, app), _ = windows.most_common(1)[0]
+            headline = f"{title}, in {app}"
+        else:
+            headline = ", ".join(names)
+        at = datetime.fromtimestamp(start + b * RAW_S)
+        minutes = [0.0] * hours
+        minutes[at.hour] = min(RAW_S, sum(used.get(b, {}).values()) or RAW_S) / 60
+        path = fs[-1][2] if fs else None
+        is_now = today and b == kept[-1] and now - (start + (b + 1) * RAW_S) < _NOW_S
+        out.append(TimelineRow("now" if is_now else at.strftime("%-I:%M"), headline, names,
+                               minutes, path, _thumbnail(path), None, is_now))
+    return out
 
 
 def story_rows(conn: sqlite3.Connection, d, now: float, today: bool) -> list[TimelineRow]:
@@ -660,12 +712,20 @@ def _symbol_view(name, colour, frame):
     return iv
 
 
+def _journal_on() -> bool:
+    import snoopy.config as config
+
+    return config.JOURNAL
+
+
 _SETUP_ROW = 42
+_BEZEL = 6  # a push button's frame runs this far past its visible edge
 
 
-def build_checklist(perms, width: float, target):
+def build_checklist(perms, width: float, target, summary=None):
     """The first-run permission checklist; returns (view, height). Allow and
-    Reopen buttons send onAllow: to ``target`` with the row's index as tag."""
+    Reopen buttons send onAllow: to ``target`` with the row's index as tag.
+    ``summary`` (a _SummaryRow) is the last row, with the lock line after."""
     v = _Flipped.alloc().initWithFrame_(((0, 0), (width, 10)))
     y = 2.0
     for i, p in enumerate(perms):
@@ -701,15 +761,406 @@ def build_checklist(perms, width: float, target):
                 AppKit.NSColor.systemGreenColor() if ok else AppKit.NSColor.tertiaryLabelColor(),
                 ((width - 22, y + 5), (18, 18))))
         y += _SETUP_ROW
-    if any(p.state != "ok" for p in perms):  # nothing left to skip otherwise
-        note = _label("Skip any of these. Snoopy records what it can.", 11)
+    if summary is not None:
+        summary.view.removeFromSuperview()
+        summary.view.setFrameOrigin_((0, y))
+        v.addSubview_(summary.view)
+        y += summary.view.frame().size.height + 12
+    if any(p.state != "ok" for p in perms):  # nothing left to allow otherwise
+        note = _label("The more you allow, the more Snoopy remembers.", 11)
         # Same tone as the rows' reasons: tertiary grey was too faint here.
         note.setTextColor_(AppKit.NSColor.labelColor().colorWithAlphaComponent_(0.5))
         note.setFrame_(((2, y + 2), (width, 15)))
         v.addSubview_(note)
         y += 22
+    if summary is not None:
+        grey = AppKit.NSColor.labelColor().colorWithAlphaComponent_(0.5)
+        v.addSubview_(_symbol_view("lock.fill", grey, ((1, y + 1), (14, 14))))
+        lock = _wrapping(summary.lock_line(), 11, grey, width - 20 - _BEZEL)
+        lock.setFrameOrigin_((20, y))
+        v.addSubview_(lock)
+        y += lock.frame().size.height
     v.setFrameSize_((width, y))
     return v, y
+
+
+def _wrapping(text, size, colour, width, indent=0.0):
+    """A label that wraps to ``width``, sized to its text. ``indent`` leaves
+    room at the start of the first line (for a tag)."""
+    style = AppKit.NSMutableParagraphStyle.alloc().init()
+    style.setFirstLineHeadIndent_(indent)
+    # No word left alone on the last line.
+    style.setLineBreakStrategy_(AppKit.NSLineBreakStrategyPushOut)
+    f = AppKit.NSTextField.wrappingLabelWithString_("")
+    f.setAttributedStringValue_(AppKit.NSAttributedString.alloc().initWithString_attributes_(
+        text, {AppKit.NSFontAttributeName: AppKit.NSFont.systemFontOfSize_(size),
+               AppKit.NSForegroundColorAttributeName: colour,
+               AppKit.NSParagraphStyleAttributeName: style}))
+    def height(w):
+        return f.cell().cellSizeForBounds_(((0, 0), (w, 1000)))[1]
+
+    # Balanced: the narrowest width that keeps the same number of lines, so
+    # the lines come out about even and none sticks out past the rest.
+    h, lo, hi = height(width), width / 2, width
+    while hi - lo > 1:
+        mid = (lo + hi) / 2
+        lo, hi = (lo, mid) if height(mid) == h else (mid, hi)
+    f.setPreferredMaxLayoutWidth_(hi)
+    f.setFrameSize_((hi, h))
+    return f
+
+
+def _tag(text, warn: bool):
+    """A small rounded label: cream for Experimental, amber for Not recommended."""
+    colour = (AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(1, 185 / 255, 80 / 255, 1)
+              if warn else AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(
+                  242 / 255, 238 / 255, 227 / 255, 0.9))
+    bg = (AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(1, 159 / 255, 10 / 255, 0.16)
+          if warn else AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(
+              242 / 255, 238 / 255, 227 / 255, 0.14))
+    label = _label(text, 10)
+    label.setTextColor_(colour)
+    label.sizeToFit()
+    w = label.frame().size.width + 10
+    box = AppKit.NSView.alloc().initWithFrame_(((0, 0), (w, 14)))
+    box.setWantsLayer_(True)
+    box.layer().setCornerRadius_(4)
+    box.layer().setBackgroundColor_(bg.CGColor())
+    label.setFrameOrigin_((5, (14 - label.frame().size.height) / 2))
+    box.addSubview_(label)
+    return box
+
+
+class _KeyField(AppKit.NSSecureTextField):
+    """The OpenAI key field. The menu bar app has no Edit menu, so the
+    usual editing shortcuts are handled here."""
+
+    def performKeyEquivalent_(self, event):
+        mods = event.modifierFlags() & AppKit.NSEventModifierFlagDeviceIndependentFlagsMask
+        if mods == AppKit.NSEventModifierFlagCommand:
+            action = {"v": "paste:", "c": "copy:", "x": "cut:", "a": "selectAll:",
+                      "z": "undo:"}.get(event.charactersIgnoringModifiers())
+            if action and AppKit.NSApp().sendAction_to_from_(action, None, self):
+                return True
+        return objc.super(_KeyField, self).performKeyEquivalent_(event)
+
+
+_SUMMARY_PICKS = ("online", "local", "log")
+_READY_S = 2.6  # how long "Ready" stays before the strip goes
+
+
+class _ModelStrip(AppKit.NSView):
+    """The strip over Today while the model for this Mac is fetched: it fills
+    like a bar, and the little cat reads along. It says Ready, then goes. If
+    getting the model fails, it says so and a click tries again."""
+
+    def initWithFrame_(self, frame):
+        self = objc.super(_ModelStrip, self).initWithFrame_(frame)
+        if self is None:
+            return None
+        self.state = None      # summaries.progress(), or None when there's nothing to show
+        self.ready_at = None   # when Ready was first shown
+        self.setWantsLayer_(True)
+        self.layer().setCornerRadius_(9)
+        self.layer().setMasksToBounds_(True)
+        return self
+
+    def isFlipped(self):
+        return True
+
+    @objc.python_method
+    def refresh(self) -> bool:
+        """Read the progress again; True if the strip should show."""
+        from snoopy import summaries
+
+        state = summaries.progress()
+        if state and state.get("stage") == "ready":
+            if self.ready_at is None:
+                self.ready_at = time.monotonic()
+            elif time.monotonic() - self.ready_at > _READY_S:
+                summaries.config.MODEL_PROGRESS.unlink(missing_ok=True)  # seen: done with
+                state, self.ready_at = None, None
+        self.state = state
+        self.setNeedsDisplay_(True)
+        return state is not None
+
+    def resetCursorRects(self):
+        if self.state and self.state.get("stage") == "failed":
+            self.addCursorRect_cursor_(self.bounds(), AppKit.NSCursor.pointingHandCursor())
+
+    def mouseDown_(self, _event):
+        from snoopy import summaries
+
+        if self.state and self.state.get("stage") == "failed":
+            summaries.start_getting()
+            self.refresh()
+
+    def drawRect_(self, _rect):
+        if not self.state:
+            return
+        w, h = self.bounds().size
+        stage = self.state.get("stage")
+        done, total = self.state.get("done", 0), self.state.get("total", 0)
+        failed = stage == "failed"
+        if failed:
+            bg = AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(1, 159 / 255, 10 / 255, 0.12)
+        else:
+            bg = AppKit.NSColor.colorWithWhite_alpha_(1, 0.07)
+        bg.set()
+        AppKit.NSRectFill(((0, 0), (w, h)))
+        frac = {"download": done / total if total else 0.0, "try": 1.0, "ready": 1.0}.get(stage, 0)
+        if frac:
+            AppKit.NSColor.colorWithWhite_alpha_(1, 0.07).set()
+            AppKit.NSRectFill(((0, 0), (w * frac, h)))
+        # The cat reads along a line, then looks up when it's done.
+        t = time.monotonic()
+        reading = stage in ("install", "download", "try")
+        sweep = (t % 1.6) / 1.6
+        gaze = -14 + 28 * (sweep / 0.8 if sweep < 0.8 else 1 - (sweep - 0.8) / 0.2)
+        pose = cat_icon.Pose(gaze_dx=gaze, gaze_dy=10) if reading else cat_icon.Pose()
+        cat_icon.render_knob(pose, 18).drawInRect_fromRect_operation_fraction_respectFlipped_hints_(
+            ((6, (h - 18) / 2), (18, 18)), AppKit.NSZeroRect,
+            AppKit.NSCompositingOperationSourceOver, 1.0, True, None)
+        text = {"install": "Getting the model for this Mac",
+                "download": "Getting the model for this Mac",
+                "try": "Trying it on your last few minutes",
+                "ready": "Ready. Your day fills in as you go",
+                "failed": "Couldn't get the model. Click to try again"}.get(stage, "")
+        orange = AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(1, 185 / 255, 80 / 255, 0.95)
+        colour = orange if failed else AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(
+            235 / 255, 235 / 255, 245 / 255, 0.88)
+        _draw_text(text, 12, colour, (32, 0), h)
+        if stage == "download" and total:
+            amount = f"{done / 1e9:.1f} of {total / 1e9:.1f} GB"
+            dim = AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(235 / 255, 235 / 255,
+                                                                    245 / 255, 0.5)
+            _draw_text(amount, 11, dim, (w - 10, 0), h, right=True)
+
+
+def _draw_text(text, size, colour, at, h, right=False):
+    """One line of text, centred in height ``h``; ``right`` ends it at ``at``."""
+    s = AppKit.NSAttributedString.alloc().initWithString_attributes_(
+        text, {AppKit.NSFontAttributeName: AppKit.NSFont.systemFontOfSize_(size),
+               AppKit.NSForegroundColorAttributeName: colour})
+    tw, th = s.size()
+    s.drawAtPoint_((at[0] - tw if right else at[0], (h - th) / 2))
+
+
+class _SummaryRow(NSObject):
+    """The checklist's last row, Summaries: who writes them. A toggle between
+    Online (OpenAI or Claude, with your key), Local and Just log, and under it
+    what that choice means. It
+    keeps what was picked and typed while the panel closes and opens, and
+    calls ``on_resize`` when its height changes."""
+
+    def initWithWidth_(self, width):
+        self = objc.super(_SummaryRow, self).init()
+        if self is None:
+            return None
+        from snoopy import summaries
+
+        self.width = width
+        pick = summaries.choice() if summaries.picked() else None
+        online = pick in ("openai", "claude")
+        self.pick = "online" if online else pick
+        self.service = pick if online else None  # whose key works, once one does
+        self.key_state = "ok" if online else "empty"  # empty|checking|ok|bad
+        self.key = ""
+        self.message = ""
+        self.on_resize = None
+        self.after_check = None  # Done, waiting on a key check to finish
+        self.view = _Flipped.alloc().initWithFrame_(((0, 0), (width, 10)))
+        self.toggle = switches.ChoiceToggle.alloc().initWithOrigin_labels_(
+            (34, 39), ["Online", "Local", "Just log"])
+        self.toggle.set_pick(_SUMMARY_PICKS.index(self.pick) if self.pick else None,
+                             animate=False)
+        self.toggle.on_pick = self._picked
+        self.field = _KeyField.alloc().initWithFrame_(((0, 0), (10, 10)))
+        self.field.setFont_(AppKit.NSFont.systemFontOfSize_(11))
+        self.field.setBezeled_(False)
+        self.field.setDrawsBackground_(False)
+        self.field.setFocusRingType_(AppKit.NSFocusRingTypeNone)
+        self.field.setTextColor_(AppKit.NSColor.labelColor().colorWithAlphaComponent_(0.75))
+        self.field.setPlaceholderString_("Paste an OpenAI or Claude key")
+        self.field.setTarget_(self)
+        self.field.setAction_("onCheck:")
+        self._build()
+        return self
+
+    @objc.python_method
+    def lock_line(self) -> str:
+        if self.pick == "online":
+            from snoopy import summaries
+
+            key = self.field.stringValue().strip()
+            who = self.service or (summaries.service(key) if key else None)
+            name = {"openai": "OpenAI", "claude": "Claude"}.get(who, "OpenAI or Claude")
+            return (f"Your recordings stay on this Mac. {name} only sees what it needs "
+                    "to summarize your day.")
+        if self.pick in ("local", "log"):
+            return "Everything stays on this Mac."
+        return "Your recordings stay on this Mac."
+
+    @objc.python_method
+    def _picked(self, i):
+        self.pick = _SUMMARY_PICKS[i]
+        self._build()
+
+    @objc.python_method
+    def _build(self):
+        """Lay the row out for what's picked now."""
+        v, w = self.view, self.width
+        for sub in list(v.subviews()):
+            sub.removeFromSuperview()
+        grey = AppKit.NSColor.labelColor().colorWithAlphaComponent_(0.5)
+        iv = AppKit.NSImageView.alloc().initWithFrame_(((2, 3), (22, 22)))
+        iv.setImage_(_tile("text.bubble.fill", "systemTealColor"))
+        v.addSubview_(iv)
+        title = _label("Summaries", 12)
+        title.setFont_(_font(12, AppKit.NSFontWeightMedium))
+        title.setTextColor_(AppKit.NSColor.labelColor().colorWithAlphaComponent_(0.85))
+        title.setFrame_(((34, 0), (w - 34, 16)))
+        v.addSubview_(title)
+        why = _label("Turns what Snoopy records into your timeline", 11)
+        why.setTextColor_(grey)
+        why.setFrame_(((34, 16), (w - 34, 15)))
+        v.addSubview_(why)
+        v.addSubview_(self.toggle)
+        y = 39 + switches.ChoiceToggle.H + 9
+        # Text stops where the Allow buttons visibly end.
+        x, line_w = 34, w - 34 - _BEZEL
+        if self.pick == "online":
+            cost = _label("The clearest summaries, about $10 a month.", 11)
+            cost.setTextColor_(grey)
+            cost.setFrame_(((x, y), (line_w, 15)))
+            v.addSubview_(cost)
+            y += 21
+            if self.key_state == "ok":
+                v.addSubview_(_symbol_view("checkmark.circle.fill",
+                                           AppKit.NSColor.systemGreenColor(),
+                                           ((x - 1, y - 1), (17, 17))))
+                ok = _label("Key works", 11)
+                ok.setTextColor_(grey)
+                ok.setFrame_(((x + 20, y), (line_w - 20, 15)))
+                v.addSubview_(ok)
+                y += 16
+            else:
+                button = AppKit.NSButton.buttonWithTitle_target_action_(
+                    "Checking" if self.key_state == "checking" else "Check", self, "onCheck:")
+                button.setControlSize_(AppKit.NSControlSizeSmall)
+                button.setFont_(AppKit.NSFont.systemFontOfSize_(11))
+                button.setBezelStyle_(AppKit.NSBezelStyleRounded)
+                button.setEnabled_(self.key_state != "checking")
+                button.sizeToFit()
+                bw = button.frame().size.width
+                button.setFrameOrigin_((w - bw, y - 2))
+                box_w = w - bw - x - 2  # 8 pt clear of the button's visible edge
+                box = AppKit.NSView.alloc().initWithFrame_(((x, y), (box_w, 20)))
+                box.setWantsLayer_(True)
+                box.layer().setCornerRadius_(5)
+                box.layer().setBackgroundColor_(
+                    AppKit.NSColor.colorWithWhite_alpha_(1, 0.08).CGColor())
+                lh = _line_height(self.field.font())  # one line tall, centred in the box
+                self.field.setFrame_(((6, (20 - lh) / 2), (box_w - 12, lh)))
+                self.field.setEnabled_(self.key_state != "checking")
+                box.addSubview_(self.field)
+                v.addSubview_(box)
+                v.addSubview_(button)
+                if self.key_state == "checking":
+                    spin = AppKit.NSProgressIndicator.alloc().initWithFrame_(
+                        ((w - bw - 4 - 12, y + 4), (12, 12)))
+                    spin.setStyle_(AppKit.NSProgressIndicatorStyleSpinning)
+                    spin.setControlSize_(AppKit.NSControlSizeSmall)
+                    spin.startAnimation_(None)
+                    v.addSubview_(spin)
+                y += 20
+                if self.key_state == "bad":
+                    bad = _wrapping(self.message, 11, AppKit.NSColor.systemOrangeColor(), line_w)
+                    bad.setFrameOrigin_((x, y + 5))
+                    v.addSubview_(bad)
+                    y += 5 + bad.frame().size.height
+        elif self.pick in ("local", "log"):
+            local = self.pick == "local"
+            tag = _tag("Experimental" if local else "Not recommended", warn=not local)
+            tag.setFrameOrigin_((x, y + 1))
+            text = ("Private, but slower and less detailed. It works a minute or two every "
+                    "five minutes and uses about 6 GB of memory, so expect more heat, fan and "
+                    "battery use. Downloads 3 GB when you press Done." if local else
+                    "Snoopy only records. Your timeline shows the windows and screenshots "
+                    "from each ten minutes, with no summaries. Pick Online or Local later "
+                    "to fill it in.")
+            para = _wrapping(text, 11, grey, line_w, indent=tag.frame().size.width + 6)
+            para.setFrameOrigin_((x, y))
+            v.addSubview_(para)
+            v.addSubview_(tag)
+            y += para.frame().size.height
+        else:
+            y -= 9
+        old = (v.frame().size.height, getattr(self, "_lock", None))
+        v.setFrameSize_((w, y + 2))
+        self._lock = self.lock_line()
+        if self.on_resize is not None and (v.frame().size.height, self._lock) != old:
+            self.on_resize()  # the list moves, or the lock line names someone new
+
+    @objc.typedSelector(b"v@:@")
+    def onCheck_(self, _sender):
+        key = self.field.stringValue().strip()
+        if not key or self.key_state == "checking":
+            return
+        self.key, self.key_state = key, "checking"
+        self._build()
+
+        def work():
+            from snoopy import summaries
+
+            try:
+                problem = summaries.check_key(key)
+            except Exception:  # noqa: BLE001 - the button must come back either way
+                logging.getLogger(__name__).exception("checking a key failed")
+                problem = "That key didn't work. Try copying it again."
+            self.performSelectorOnMainThread_withObject_waitUntilDone_(
+                "checked:", problem or "", False)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    @objc.typedSelector(b"v@:@")
+    def checked_(self, problem):
+        from snoopy import summaries
+
+        self.key_state, self.message = ("bad", str(problem)) if problem else ("ok", "")
+        self.service = None if problem else summaries.service(self.key)
+        self._build()
+        then, self.after_check = self.after_check, None
+        if then is not None and not problem:
+            then()  # a bad key keeps setup open, showing why
+
+    @objc.python_method
+    def waits_for_check(self, then) -> bool:
+        """Done with Online picked and a key typed but not yet working: check
+        it first and finish with ``then`` if it works. True if waiting."""
+        if self.pick != "online" or self.key_state == "ok":
+            return False
+        if self.key_state != "checking":
+            if not self.field.stringValue().strip():
+                return False  # no key at all: it logs until one is added
+            self.onCheck_(None)
+        self.after_check = then
+        return True
+
+    @objc.python_method
+    def commit(self) -> str:
+        """Keep the choice; returns it ("log" when nothing usable was picked)."""
+        from snoopy import summaries
+
+        if self.pick == "online":
+            if self.key_state != "ok":
+                summaries.save("log")  # no key that works: log until one does
+                return "log"
+            summaries.save(self.service, self.key or None)
+            return self.service
+        pick = self.pick or "log"
+        summaries.save(pick)
+        return pick
 
 
 @functools.lru_cache(maxsize=8)
@@ -1009,6 +1460,7 @@ class StatusBarController(NSObject):
         self._icon_key = None
         self._setup_asked: set[str] = set()   # Allow clicked this session
         self._setup_perms: list = []
+        self._summary = None  # the checklist's Summaries row, made when first shown
         self._setup_key = None
 
         self._item = AppKit.NSStatusBar.systemStatusBar().statusItemWithLength_(
@@ -1081,6 +1533,10 @@ class StatusBarController(NSObject):
         for label in (self._issue_text, self._issue_fix):
             self._issue.addSubview_(label)
         v.addSubview_(self._issue)
+        self._model_strip = _ModelStrip.alloc().initWithFrame_(
+            ((_PAD - 4, 10), (_W - 2 * _PAD + 8, 28)))
+        self._model_strip.setHidden_(True)
+        v.addSubview_(self._model_strip)
 
         # "Today", with the date beside it, then the timeline.
         # The title sits in a strip that clips it, so it can slide up out of
@@ -1157,9 +1613,8 @@ class StatusBarController(NSObject):
 
     def _layout(self):
         """Stack the sections top-down and size the panel to fit."""
-        y = 8
-        if not self._issue.isHidden():
-            y += 34
+        strip = 0 if self._issue.isHidden() and self._model_strip.isHidden() else 34
+        y = 8 + strip
         self._today.sizeToFit()
         tw = self._today.frame().size.width
         cam_x = _W - 12 - switches.W
@@ -1170,13 +1625,22 @@ class StatusBarController(NSObject):
         self._title_btn.setFrame_(((_PAD, y + 2), (tw + 6, 26)))
         self._snoopy_sw.setFrameOrigin_((snoopy_x, y + 3))
         self._camera_sw.setFrameOrigin_((cam_x, y + 3))
+        # Setup is only the checklist: the switches come once it's done.
+        for sw in (self._snoopy_sw, self._camera_sw):
+            sw.setHidden_(self._setup_key is not None)
         y += 34
         rw = _W - 2 * _PAD
         # Always the same height, whatever is loaded: short days sit at its
         # bottom and long ones scroll. If it followed its content, an earlier
         # day loading into an open panel would grow the contents past the
         # window and push the header out of the top.
-        h = _TIMELINE_MAX
+        h = _TIMELINE_MAX - strip  # the strip takes its room from the timeline
+        if self._setup_key is not None:
+            # The checklist shows whole, so no row hides below the fold. Only a
+            # screen too short for it makes it scroll.
+            screen = AppKit.NSScreen.mainScreen()
+            room = screen.visibleFrame().size.height - 160 if screen else h
+            h = max(h, min(self._timeline_h, room))
         self._scroll.setFrame_(((_PAD, y), (rw, h)))
         self._scroll.setHidden_(not self._timeline_h)
         self._empty.setHidden_(bool(self._timeline_h))
@@ -1184,9 +1648,14 @@ class StatusBarController(NSObject):
         y += h + 8
         self._sep.setFrame_(((_PAD, y), (rw, 1)))
         # Their text (8 pt in) lines up with "Today"; the hover pill overhangs.
-        self._journal_row.setFrameOrigin_((_PAD - 6, y + 8))
-        self._quit_row.setFrameOrigin_((_PAD - 6, y + 34))
-        self._panel_h = y + 34 + 24 + 8
+        # Setup's Done shares the journal's row, so it shows then either way.
+        first = self._setup_key is not None or _journal_on()
+        self._journal_row.setHidden_(not first)
+        if first:
+            self._journal_row.setFrameOrigin_((_PAD - 6, y + 8))
+            y += 26
+        self._quit_row.setFrameOrigin_((_PAD - 6, y + 8))
+        self._panel_h = y + 8 + 24 + 8
         for view in (self._panel_bg, self._content, self._glow):
             view.setFrameSize_((_W, self._panel_h))
 
@@ -1389,6 +1858,8 @@ class StatusBarController(NSObject):
             self._item.button().setImage_(cat_icon.render(p, mono=True, height=18))
         if self._panel.isVisible():
             self._snoopy_sw.setNeedsDisplay_(True)  # the knob cat blinks and breathes
+            if not self._model_strip.isHidden() and self._setup_key is None:
+                self._update_model_strip()  # its bar fills and its cat reads
 
     # ── Record pill ─────────────────────────────────────────────────────
 
@@ -1589,7 +2060,7 @@ class StatusBarController(NSObject):
         if self._update_setup():
             return
         issue = self._stats.issue if self._running and self._problems else None
-        self._show_issue(issue)
+        self._show_issue(None if self._update_model_strip() else issue)
         s = self._stats
         if self._header_day is None or self._today.stringValue() != day_title(self._header_day)[0]:
             self._set_header_day(self._header_day or 0, force=True)
@@ -1607,8 +2078,24 @@ class StatusBarController(NSObject):
             "Camera" if self._running else "Camera is off while Snoopy is off")
 
     @objc.python_method
+    def _update_model_strip(self) -> bool:
+        """Show the model strip while there's progress to show; True if shown.
+        Local picked but not ready (say a `uv sync` removed MLX) gets it again."""
+        from snoopy import summaries
+
+        if (self._setup_key is None and summaries.choice() == "local"
+                and (summaries.progress() or {}).get("stage") in (None, "ready")
+                and not summaries.local_ready()):
+            summaries.start_getting()
+        show = self._model_strip.refresh()
+        if self._model_strip.isHidden() == show:
+            self._model_strip.setHidden_(not show)
+            self._layout()
+        return show
+
+    @objc.python_method
     def _show_issue(self, issue):
-        """The orange strip over Today, or none; the panel grows down to fit it."""
+        """The orange strip over Today, or none."""
         if issue:
             self._issue_text.setStringValue_(issue[0])
             self._issue.setToolTip_(issue[1])
@@ -1616,10 +2103,6 @@ class StatusBarController(NSObject):
             return
         self._issue.setHidden_(issue is None)
         self._layout()
-        if self._panel.isVisible():
-            f = self._panel.frame()
-            y = f.origin.y + f.size.height - self._panel_h  # keep the top edge
-            self._panel.setFrame_display_(((f.origin.x, y), (_W, self._panel_h)), True)
 
     @objc.python_method
     def _update_setup(self) -> bool:
@@ -1633,6 +2116,7 @@ class StatusBarController(NSObject):
                 self._header_day = None  # puts the date back
                 self._journal_row.setLabel_("Open journal")
                 self._journal_row.setAction_("onOpenJournal:")
+                self._layout()  # the switches come back
             return False
         perms = self._setup_perms = setup.check(self._setup_asked)
         allowed = sum(p.state == "ok" for p in perms)
@@ -1644,13 +2128,25 @@ class StatusBarController(NSObject):
         if key != self._setup_key:
             self._setup_key = key
             self._today.setStringValue_(title)
-            view, h = build_checklist(perms, _W - 2 * _PAD, self)
+            if self._summary is None:
+                self._summary = _SummaryRow.alloc().initWithWidth_(_W - 2 * _PAD)
+                self._summary.on_resize = self._summary_resized
+            view, h = build_checklist(perms, _W - 2 * _PAD, self, self._summary)
             self._scroll.setDocumentView_(view)
             self._timeline_h = h
             self._layout()
             self._journal_row.setAction_("onStartRecording:")
         self._journal_row.setLabel_("Done" if self._running else "Start recording")
         return True
+
+    @objc.python_method
+    def _summary_resized(self):
+        """The Summaries row grew or shrank: rebuild the list around it."""
+        view, h = build_checklist(self._setup_perms, _W - 2 * _PAD, self, self._summary)
+        self._scroll.setDocumentView_(view)
+        self._timeline_h = h
+        self._layout()
+        self._place_panel()
 
     @objc.typedSelector(b"v@:@")
     def onAllow_(self, sender):
@@ -1661,16 +2157,27 @@ class StatusBarController(NSObject):
             setup.reopen()
             return
         self._setup_asked.add(p.key)
+        if p.key == "camera":
+            set_camera_on(True)  # off by default; allowing it here is the opt-in
+            self._update_switches(animate=False)
         setup.ask(p)
         self._update_header()
 
     @objc.typedSelector(b"v@:@")
     def onStartRecording_(self, _sender):
-        from snoopy import setup
+        from snoopy import setup, summaries
 
+        if self._summary is not None and self._summary.waits_for_check(
+                lambda: self.onStartRecording_(None)):
+            return
+        pick = self._summary.commit() if self._summary is not None else summaries.choice()
+        if pick == "local" and not summaries.local_ready():
+            summaries.start_getting()  # restarts the daemon when the model is ready
         setup.mark_done()
         if not self._running:
             self._toggle_daemon(True)
+        else:  # the daemon picks who writes the summaries when it starts
+            threading.Thread(target=self._restart_daemon_bg, daemon=True).start()
         self._update_header()
         self._refresh_stats_async()
 
@@ -1848,6 +2355,9 @@ class StatusBarController(NSObject):
             self.onOpenJournal_(None)
 
     def onOpenJournal_(self, _sender):
+        if not _journal_on():
+            self._show()  # opened from Finder or Spotlight: show the cat's panel
+            return
         self._hide()
         try:
             from snoopy.app.window import open_window

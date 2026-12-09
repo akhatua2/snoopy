@@ -59,7 +59,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     provider = get_provider()
     if provider is None:
-        raise SystemExit("no OPENAI_API_KEY")
+        raise SystemExit("no summaries picked (choose Online or Local in the menu bar)")
     provider.tier = args.tier
     if args.tier == "default":
         provider.timeout_s = 60.0  # flex can queue for minutes; default answers in seconds

@@ -15,7 +15,12 @@ dependencies = [
     "pyobjc-framework-screencapturekit>=13.1",
     "pyobjc-framework-applicationservices>=13.1",
     "pyobjc-framework-WebKit>=13.1",
+    "anthropic>=2.18.0",
 ]
+
+[project.optional-dependencies]
+# Summaries on this Mac. Installed when someone picks "This Mac", not before.
+local = ["mlx-vlm==0.8.4"]
 
 [project.scripts]
 snoopy = "snoopy.cli:main"

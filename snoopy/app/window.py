@@ -148,7 +148,7 @@ class _Bridge(NSObject):
             from snoopy.understand.provider import get_provider
             provider = get_provider()
             if provider is None:
-                return {"answer": "Asking needs an OpenAI key. Add one and try again.",
+                return {"answer": "Asking needs summaries. Pick Online or Local in the menu bar.",
                         "sources": [], "follow_ups": []}
             return ask.answer(self.conn, provider, str(args.get("q", "")), now)
         raise ValueError(f"unknown request {op}")

@@ -17,7 +17,9 @@ def test_the_knob_springs_across_and_settles():
 
 
 def test_the_camera_switch_stops_photos(tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "CAMERA_OFF", tmp_path / ".camera-off")
+    monkeypatch.setattr(config, "CAMERA_ON", tmp_path / ".camera-on")
+    assert not camera.camera_on()  # off by default
+    camera.set_camera_on(True)
     assert camera.camera_on()
     camera.set_camera_on(False)
     assert not camera.camera_on()

@@ -45,6 +45,8 @@ def cost(model: str, tier: str, input_tokens: int, output_tokens: int) -> float:
     prices = config.MODEL_PRICES.get(model)
     if prices is None:
         return 0.0
+    if len(prices) == 4 and input_tokens > config.LONG_PROMPT_TOKENS:
+        prices = prices[2:]
     usd = (input_tokens * prices[0] + output_tokens * prices[1]) / 1e6
     return usd / 2 if tier in ("flex", "batch") else usd
 
@@ -211,11 +213,150 @@ class OllamaProvider:
         return out
 
 
-def get_provider() -> OpenAIProvider | OllamaProvider | None:
-    if config.LOCAL_MODEL:
+@dataclass
+class MlxProvider:
+    """A model running inside Snoopy through Apple's MLX: nothing leaves the
+    Mac and there's nothing else to install. Same call shape as the others;
+    the JSON schema steers every token, so the reply always parses. The model
+    stays loaded between calls of one pass; ``unload`` gives the memory back."""
+    model: str
+    local: bool = True
+    last_usage: Usage = field(default_factory=Usage)
+    on_call: Callable[[str, Usage, bool], None] | None = None
+    _loaded: tuple | None = field(default=None, repr=False)
+
+    @property
+    def name(self) -> str:
+        return f"mlx:{self.model}"
+
+    def _load(self) -> tuple:
+        if self._loaded is None:
+            import os
+
+            os.environ["HF_HUB_OFFLINE"] = "1"  # downloaded already; never phone home
+            from mlx_vlm import load
+
+            self._loaded = load(self.model)
+        return self._loaded
+
+    def unload(self) -> None:
+        if self._loaded is None:
+            return
+        import gc
+
+        import mlx.core as mx
+
+        self._loaded = None
+        gc.collect()
+        mx.clear_cache()
+
+    def json(self, prompt: str, schema: dict, schema_name: str,
+             images: Sequence[bytes] = (), effort: str | None = None) -> dict:
+        import io
+
+        from mlx_vlm import generate
+        from mlx_vlm.prompt_utils import apply_chat_template
+        from mlx_vlm.structured import build_json_schema_logits_processor
+        from PIL import Image
+
+        t0 = time.monotonic()
+        try:
+            model, processor = self._load()
+            pics = [Image.open(io.BytesIO(b)).convert("RGB") for b in images]
+            text = apply_chat_template(processor, model.config, prompt, num_images=len(pics),
+                                       enable_thinking=False)
+            guard = build_json_schema_logits_processor(
+                getattr(processor, "tokenizer", processor), schema)
+            res = generate(model, processor, text, image=pics or None,
+                           max_tokens=_context(model), temperature=0.0,
+                           repetition_penalty=1.1, logits_processors=[guard],
+                           enable_thinking=False)
+            out = json.loads(res.text)
+        except Exception as e:  # noqa: BLE001 - any MLX failure is a failed call
+            OpenAIProvider._record(self, schema_name,  # type: ignore[arg-type]
+                                   Usage(tier="local", seconds=time.monotonic() - t0), ok=False)
+            raise ModelError(f"mlx: {e}") from None
+        self.last_usage = Usage(res.prompt_tokens, res.generation_tokens, "local", 0.0,
+                                time.monotonic() - t0)
+        OpenAIProvider._record(self, schema_name, self.last_usage, ok=True)  # type: ignore[arg-type]
+        sft.record(schema_name, self.name, prompt, images, schema, out, self.last_usage)
+        return out
+
+
+def _context(model) -> int:
+    """The model's own context length: the reply ends when its JSON does."""
+    cfg = getattr(model.config, "text_config", None) or model.config
+    return cfg["max_position_embeddings"] if isinstance(cfg, dict) else cfg.max_position_embeddings
+
+
+@dataclass
+class ClaudeProvider:
+    """Anthropic's Claude, with the same json() as OpenAIProvider. The SDK is
+    imported only when someone picked Claude."""
+
+    api_key: str = field(repr=False)
+    model: str
+    timeout_s: float = 300.0
+    last_usage: Usage = field(default_factory=Usage)
+    on_call: Callable[[str, Usage, bool], None] | None = None
+    tier: str = "default"  # OpenAI's idea; kept so callers can set it alike
+
+    @property
+    def name(self) -> str:
+        return self.model
+
+    def json(self, prompt: str, schema: dict, schema_name: str,
+             images: Sequence[bytes] = (), effort: str | None = None) -> dict:
+        import anthropic
+
+        content: list[dict] = [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                         "data": base64.standard_b64encode(img).decode()}}
+            for img in images]
+        content.append({"type": "text", "text": prompt})
+        client = anthropic.Anthropic(api_key=self.api_key, timeout=self.timeout_s)
+        output: dict = {"format": {"type": "json_schema", "schema": schema}}
+        if effort:
+            output["effort"] = effort
+        t0 = time.monotonic()
+        try:
+            # Streamed: a long day's answer can outlast a plain request's timeout.
+            with client.messages.stream(
+                    model=self.model, max_tokens=64000, output_config=output,
+                    messages=[{"role": "user", "content": content}]) as s:
+                msg = s.get_final_message()
+        except anthropic.APIStatusError as e:
+            self._record(schema_name, Usage(seconds=time.monotonic() - t0), ok=False)
+            raise ModelError(f"HTTP {e.status_code}: {str(e)[:300]}") from None
+        except anthropic.APIConnectionError as e:
+            self._record(schema_name, Usage(seconds=time.monotonic() - t0), ok=False)
+            raise ModelError(f"network: {e}") from None
+        if msg.stop_reason == "refusal":
+            self._record(schema_name, Usage(seconds=time.monotonic() - t0), ok=False)
+            raise ModelError("refused")
+        inp, out = msg.usage.input_tokens, msg.usage.output_tokens
+        self.last_usage = Usage(inp, out, "default", cost(self.model, "default", inp, out),
+                                time.monotonic() - t0)
+        self._record(schema_name, self.last_usage, ok=True)
+        result = json.loads(next(b.text for b in msg.content if b.type == "text"))
+        sft.record(schema_name, self.model, prompt, images, schema, result, self.last_usage)
+        return result
+
+    _record = OpenAIProvider._record
+
+
+def get_provider():
+    """Whoever was picked to write the summaries; None for just logging."""
+    from snoopy import summaries
+
+    if config.LOCAL_MODEL and not config.SUMMARIES:  # a developer's Ollama model
         return OllamaProvider(model=config.LOCAL_MODEL)
-    key = config.OPENAI_API_KEY
-    if not key:
-        return None
-    return OpenAIProvider(api_key=key, model=config.UNDERSTAND_MODEL,
-                          tier=config.UNDERSTAND_TIER)
+    pick = summaries.choice()
+    if pick == "local":
+        return MlxProvider(model=config.MLX_MODEL) if summaries.local_ready() else None
+    if pick == "openai" and config.OPENAI_API_KEY:
+        return OpenAIProvider(api_key=config.OPENAI_API_KEY, model=config.UNDERSTAND_MODEL,
+                              tier=config.UNDERSTAND_TIER)
+    if pick == "claude" and config.ANTHROPIC_API_KEY:
+        return ClaudeProvider(api_key=config.ANTHROPIC_API_KEY, model=config.CLAUDE_MODEL)
+    return None
