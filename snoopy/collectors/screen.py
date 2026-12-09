@@ -302,7 +302,10 @@ class ScreenCollector(BaseCollector):
         rows = self.db.query(
             "SELECT id, timestamp, path, bytes FROM screen_frames "
             "WHERE path IS NOT NULL ORDER BY timestamp")
-        cutoff = now - config.SCREEN_KEEP_DAYS * 86400
+        if not config.SCREEN_KEEP_DAYS and not config.SCREEN_MAX_BYTES:
+            return  # keeping everything
+        cutoff = now - config.SCREEN_KEEP_DAYS * 86400 if config.SCREEN_KEEP_DAYS else 0
+        cap = config.SCREEN_MAX_BYTES or float("inf")
         total = sum(r[3] or 0 for r in rows)
         # Never delete a screenshot whose 5 minutes haven't been read yet.
         unread = self.db.query("SELECT MIN(start) FROM slices WHERE state = 'pending'"
@@ -310,7 +313,7 @@ class ScreenCollector(BaseCollector):
         keep_from = unread[0][0] if unread and unread[0][0] is not None else float("inf")
         gone = []
         for rid, ts, path, nbytes in rows:
-            if ts >= cutoff and total <= config.SCREEN_MAX_BYTES:
+            if ts >= cutoff and total <= cap:
                 break
             if ts >= keep_from:
                 break

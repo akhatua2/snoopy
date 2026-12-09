@@ -20,6 +20,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 import snoopy.config as config
+from snoopy.understand import sft
 
 log = logging.getLogger(__name__)
 
@@ -101,7 +102,9 @@ class OpenAIProvider:
         self.last_usage = Usage(inp, out, tier, cost(self.model, tier, inp, out),
                                 time.monotonic() - t0)
         self._record(schema_name, self.last_usage, ok=True)
-        return json.loads(output_text(data))
+        out = json.loads(output_text(data))
+        sft.record(schema_name, self.model, prompt, images, schema, out, self.last_usage)
+        return out
 
     def _record(self, purpose: str, usage: Usage, ok: bool) -> None:
         if self.on_call is None:
@@ -158,6 +161,9 @@ class OllamaProvider:
     url: str = "http://localhost:11434/api/chat"
     num_ctx: int = 16384
     timeout_s: float = 600.0
+    # small models read smaller screenshots about as well, much faster
+    image_px: int = 896
+    local: bool = True
     last_usage: Usage = field(default_factory=Usage)
     on_call: Callable[[str, Usage, bool], None] | None = None
 
@@ -171,7 +177,11 @@ class OllamaProvider:
         if images:
             msg["images"] = [base64.b64encode(img).decode() for img in images]
         body = {"model": self.model, "messages": [msg], "format": schema, "stream": False,
-                "think": False, "options": {"num_ctx": self.num_ctx, "temperature": 0}}
+                "think": False,
+                # a cap and a repeat penalty stop small models looping until the
+                # JSON breaks
+                "options": {"num_ctx": self.num_ctx, "temperature": 0,
+                            "num_predict": 1500, "repeat_penalty": 1.1}}
         req = urllib.request.Request(self.url, data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"})
         t0 = time.monotonic()
@@ -196,6 +206,8 @@ class OllamaProvider:
         self.last_usage = Usage(data.get("prompt_eval_count", 0), data.get("eval_count", 0),
                                 "local", 0.0, time.monotonic() - t0)
         OpenAIProvider._record(self, schema_name, self.last_usage, ok=True)  # type: ignore[arg-type]
+        sft.record(schema_name, f"ollama:{self.model}", prompt, images, schema, out,
+                   self.last_usage)
         return out
 
 

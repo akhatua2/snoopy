@@ -78,6 +78,19 @@ CREATE INDEX IF NOT EXISTS idx_slices_state ON slices(state, start);
 CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT);
 """
 
+# Small local models lose the rules above in a long prompt and pay most
+# attention to its end, so they get the ones that matter most again there.
+LOCAL_REMINDER = """
+
+== MOST IMPORTANT ==
+- 1 to 4 items, never more than 5. Steps of the same task are ONE item \
+(asking Claude Code for a fix, checking it, asking again is one item).
+- Claude Code's replies are what Claude said or did, never what {owner} did. \
+Write "had Claude Code ..." or "asked Claude Code ...". Never copy a reply.
+- Say only what the cited lines or screenshots show. If unsure, say less.
+- Start each text with a verb ("Watched", "Read", "Asked"), never with a name.
+- Write each item once, then stop."""
+
 ITEM_SCHEMA = {
     "type": "object",
     "properties": {"items": {"type": "array", "items": {
@@ -779,11 +792,16 @@ def build(conn: sqlite3.Connection, a: float, prev: list[Item], load_image,
     return Request(prompt, images, shot_ids, set(lines), lines, len(own), len(logs))
 
 
+_EVIDENCE_ID = re.compile(r"[SLC]\d+(?![\d])")
+
+
 def parse(a: float, raw: dict, req: Request, prev: list[Item]) -> list[Item]:
     """The model's items, keeping only those with evidence from their own slice."""
     out: list[Item] = []
     for it in raw.get("items", []):
-        ev = set(it.get("evidence") or [])
+        # Small models sometimes copy the line after its id ("L3 22:41 window: …").
+        ev = {m.group(0) for e in it.get("evidence") or []
+              if isinstance(e, str) and (m := _EVIDENCE_ID.match(e.strip()))}
         own = [req.shot_ids[e] for e in ev if e in req.shot_ids]
         if not own and not (ev & req.log_ids):
             continue
@@ -987,7 +1005,10 @@ def read_slice(conn: sqlite3.Connection, provider, a: float, now: float, load_im
     except OSError as e:  # a screenshot that can't be read: try without it later
         return _retry(conn, a, now, f"image: {e}")
     try:
-        raw = provider.json(req.prompt, ITEM_SCHEMA, "slice_items", req.images)
+        prompt = req.prompt
+        if getattr(provider, "local", False):
+            prompt += LOCAL_REMINDER.format(owner=journal._owner())
+        raw = provider.json(prompt, ITEM_SCHEMA, "slice_items", req.images)
     except ModelError as e:
         if not probe(provider):
             raise WorldDown(str(e)) from None

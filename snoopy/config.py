@@ -100,8 +100,10 @@ SCREEN_PRESENT_S = 120      # no input for this long = idle: checks back off
 SCREEN_IDLE_MAX_S = 1200    # ...doubling from SCREEN_CHECK_S up to this
 SCREEN_QUALITY = 0.5        # HEIC quality; ~75 KB per frame at point size
 SCREEN_SCALE = 1.0          # 1.0 = point size (1512x982 on a 14"); 2.0 = native Retina
-SCREEN_KEEP_DAYS = 14
-SCREEN_MAX_BYTES = 2 * 1024**3
+# 0 = never delete. Screenshots are kept for now: they are the inputs of the
+# training examples in SFT_DIR.
+SCREEN_KEEP_DAYS = int(os.environ.get("SNOOPY_SCREEN_KEEP_DAYS", "0"))
+SCREEN_MAX_BYTES = int(os.environ.get("SNOOPY_SCREEN_MAX_BYTES", "0"))
 SCREEN_DIR = DATA_DIR / "screens"
 SCREEN_TRACE = os.environ.get("SNOOPY_SCREEN_TRACE", "0") == "1"  # log every decision
 
@@ -109,6 +111,9 @@ SCREEN_TRACE = os.environ.get("SNOOPY_SCREEN_TRACE", "0") == "1"  # log every de
 # Nothing is sent to a model unless OPENAI_API_KEY is set.
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
 UNDERSTAND_MODEL = os.environ.get("SNOOPY_UNDERSTAND_MODEL", "gpt-6-luna")
+# Every model call's exact input and output, kept as fine-tuning data.
+SFT_DIR = DATA_DIR / "sft"
+SFT_RECORD = os.environ.get("SNOOPY_SFT", "1") != "0"
 # A model served by Ollama on this Mac (e.g. "qwen3-vl:4b"); when set it is
 # used instead of OpenAI and nothing leaves the machine.
 LOCAL_MODEL = os.environ.get("SNOOPY_LOCAL_MODEL", "")

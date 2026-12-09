@@ -81,7 +81,8 @@ class Understander:
         if self.load_image is not None:
             return self.load_image(path)
         from snoopy.screen.sck import jpeg_bytes
-        return jpeg_bytes(path, config.NOTE_IMAGE_QUALITY)
+        return jpeg_bytes(path, config.NOTE_IMAGE_QUALITY,
+                          getattr(self.provider, "image_px", None))
 
     def step(self, now: float) -> dict:
         done = {"notes": 0, "labels": 0, "slices": 0, "stories": 0}

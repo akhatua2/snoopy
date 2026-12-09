@@ -411,6 +411,28 @@ class TestCollectorHelpers:
         assert sorted(p.name for p in day.iterdir()) == ["2.heic", "3.heic"]
         db.close()
 
+    def test_default_keeps_every_screenshot(self, tmp_path, monkeypatch):
+        """They are the inputs of the training examples, so none are deleted."""
+        import snoopy.config as config
+        from snoopy.collectors.screen import ScreenCollector
+        from snoopy.db import Database
+
+        monkeypatch.setattr(config, "SCREEN_KEEP_DAYS", 0)
+        monkeypatch.setattr(config, "SCREEN_MAX_BYTES", 0)
+        db = Database(tmp_path / "t.db")
+        db.open()
+        f = tmp_path / "old.heic"
+        f.write_bytes(b"x" * 100)
+        db.batch_insert("screen_frames", ["timestamp", "trigger", "display_id", "app_name",
+                                          "bundle_id", "window_title", "path", "width",
+                                          "height", "bytes", "hidden_windows"],
+                        [(time.time() - 400 * 86400, "check", 1, "", "", "", str(f), 1, 1,
+                          100, 0)])
+        ScreenCollector(None, db)._prune(time.time())  # type: ignore[arg-type]
+        assert f.exists()
+        assert db.query("SELECT path FROM screen_frames")[0][0] == str(f)
+        db.close()
+
 
 def test_window_query_separates_fields_with_a_real_tab():
     """Inside `tell application "Google Chrome"`, `tab` is a browser tab, not

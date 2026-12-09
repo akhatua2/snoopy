@@ -110,14 +110,23 @@ def size(img) -> tuple[int, int]:
     return Quartz.CGImageGetWidth(img), Quartz.CGImageGetHeight(img)
 
 
-def jpeg_bytes(path: str, quality: float) -> bytes:
-    """Re-encode a stored frame as JPEG in memory (models don't take HEIC)."""
+def jpeg_bytes(path: str, quality: float, max_px: int | None = None) -> bytes:
+    """Re-encode a stored frame as JPEG in memory (models don't take HEIC).
+    ``max_px`` shrinks it so its longer side is at most that many pixels."""
     from Foundation import NSMutableData
 
     src = Quartz.CGImageSourceCreateWithURL(NSURL.fileURLWithPath_(path), None)
     if src is None:
         raise OSError(f"cannot read {path}")
-    img = Quartz.CGImageSourceCreateImageAtIndex(src, 0, None)
+    if max_px:
+        img = Quartz.CGImageSourceCreateThumbnailAtIndex(src, 0, {
+            Quartz.kCGImageSourceCreateThumbnailFromImageAlways: True,
+            Quartz.kCGImageSourceThumbnailMaxPixelSize: max_px,
+            Quartz.kCGImageSourceCreateThumbnailWithTransform: True})
+    else:
+        img = Quartz.CGImageSourceCreateImageAtIndex(src, 0, None)
+    if img is None:
+        raise OSError(f"cannot decode {path}")
     data = NSMutableData.data()
     dest = Quartz.CGImageDestinationCreateWithData(data, "public.jpeg", 1, None)
     Quartz.CGImageDestinationAddImage(
