@@ -126,10 +126,12 @@ def body_text(path: Path) -> str:
         ctype = part.get_content_type()
         if ctype not in ("text/plain", "text/html"):
             continue
+        payload = part.get_payload(decode=True)
+        if not isinstance(payload, bytes):
+            continue
         try:
-            text = part.get_payload(decode=True).decode(
-                part.get_content_charset() or "utf-8", "replace")
-        except (AttributeError, LookupError):
+            text = payload.decode(part.get_content_charset() or "utf-8", "replace")
+        except LookupError:   # a charset Python doesn't know
             continue
         if ctype == "text/plain" and not plain:
             plain = text
