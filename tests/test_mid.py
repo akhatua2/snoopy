@@ -43,3 +43,11 @@ def test_continuing_a_closed_activity_is_noted():
                            "people": [], "entries": ["C2", "I1"]}]}
     acts = mid.build(raw, [item(1, T, ("Hulu",))], [], [], {}, {"C2": 41})
     assert acts[0].continues == [41]
+
+
+def test_activity_load_keeps_high_links_and_skips_unknown():
+    import json
+    from snoopy.understand.mid import Activity
+    a = Activity.load(json.dumps({"title": "t", "summary": "s", "kind": "doing", "row": "r1",
+                                  "led": [{"at": 1, "title": "x"}], "came": [], "later": 1}))
+    assert a.led == [{"at": 1, "title": "x"}] and a.row == "r1"

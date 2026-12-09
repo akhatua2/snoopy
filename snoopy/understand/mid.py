@@ -26,7 +26,7 @@ import re
 import sqlite3
 import time
 from collections import Counter
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 
 from snoopy import journal
 from snoopy.understand import presence, slices
@@ -175,6 +175,15 @@ class Activity:
     frames: list[int] = field(default_factory=list)
     continues: list[int] = field(default_factory=list)   # closed activities it extends
     asides: list[dict] = field(default_factory=list)  # small things done in the middle of it
+    led: list[dict] = field(default_factory=list)     # parts this one led to (set by High)
+    came: list[dict] = field(default_factory=list)    # parts that led to this one (set by High)
+
+    @classmethod
+    def load(cls, text: str) -> "Activity":
+        """From a stored row, skipping fields this version doesn't know, so a
+        field added elsewhere (High writes onto these rows) can't stop Mid."""
+        known = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in json.loads(text).items() if k in known})
 
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
@@ -440,7 +449,7 @@ def step(conn: sqlite3.Connection, provider, now: float, start_at: float | None 
     ensure_schema(conn)
     open_rows = conn.execute("SELECT id, data FROM mid_activities WHERE closed = 0"
                              " ORDER BY start").fetchall()
-    open_acts = [Activity(**json.loads(d)) for _, d in open_rows]
+    open_acts = [Activity.load(d) for _, d in open_rows]
     frontier = conn.execute("SELECT max(end) FROM mid_activities WHERE closed = 1"
                             ).fetchone()[0]
     if open_acts:
@@ -510,7 +519,7 @@ def step(conn: sqlite3.Connection, provider, now: float, start_at: float | None 
 def _merge(conn, act: Activity) -> Activity:
     """Fold the closed activities `act` continues into it, and drop them."""
     q = ",".join("?" * len(act.continues))
-    olds = [(i, Activity(**json.loads(d))) for i, d in conn.execute(
+    olds = [(i, Activity.load(d)) for i, d in conn.execute(
         f"SELECT id, data FROM mid_activities WHERE id IN ({q})", act.continues)]
     # only something that stopped a short while ago carries on: last night's
     # show and this morning's are two
