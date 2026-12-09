@@ -1,3 +1,5 @@
+import time
+
 from snoopy import transcribe
 from snoopy.transcribe import as_text, credit, merge
 
@@ -95,3 +97,37 @@ def test_one_person_gets_their_name():
     lines = [{"start": 0, "who": "Call A", "text": "a"}, {"start": 5, "who": "Call B", "text": "b"}]
     assert [x["who"] for x in name_lines(lines, ["X", "Y"])] == ["Call A", "Call B"]
     assert as_text(lines, ["X", "Y"]).startswith("With X, Y\n\n")
+
+
+
+def _w(text, start, end, kind="word", voice=""):
+    return {"text": text, "start": start, "end": end, "type": kind, "speaker_id": voice}
+
+
+def test_words_become_lines_at_pauses_and_new_voices():
+    words = [_w("Hi.", 0, 0.4, voice="a"), _w(" ", 0.4, 0.5, "spacing"),
+             _w("Yes.", 0.5, 0.8, voice="a"), _w("No.", 0.9, 1.2, voice="b"),
+             _w("[laughs]", 3, 4, "audio_event", "b"), _w("Okay.", 6, 6.5, voice="b")]
+    lines = transcribe.word_lines(words)
+    assert [(x["speaker"], x["text"]) for x in lines] == [("a", "Hi. Yes."), ("b", "No."),
+                                                          ("b", "Okay.")]
+
+
+def test_free_hours_stop_transcribing_until_next_month(tmp_path, monkeypatch):
+    monkeypatch.setattr(transcribe, "usage_path", lambda: tmp_path / "u.json")
+    monkeypatch.setattr(transcribe.config, "ELEVENLABS_MONTHLY_HOURS", 1.0)
+    assert transcribe.hours_left(3000)
+    transcribe.count_hours(3000)
+    assert transcribe.hours_left(600) and not transcribe.hours_left(601)
+    assert transcribe.hours_left(3600, time.time() + 40 * 86400)
+
+
+def test_transcribe_refuses_past_the_free_hours(tmp_path, monkeypatch):
+    rec = type("R", (), {"stem": tmp_path / "080000", "start": 0.0, "end": 1.0})()
+    monkeypatch.setattr(transcribe, "levels", lambda p: [-20.0] * 36000)  # an hour
+    monkeypatch.setattr(transcribe, "hours_left", lambda s: False)
+    try:
+        transcribe.transcribe(rec, "key")
+        raise AssertionError("should have stopped")
+    except RuntimeError as e:
+        assert "free" in str(e)
