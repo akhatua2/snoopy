@@ -553,12 +553,12 @@ class _RowButton(AppKit.NSButton):
         left.setFrame_(((8, (h - 17) / 2), (w - 70, 17)))
         self.addSubview_(left)
         self._left = left
-        if detail:
-            right = _label(detail, 11.5)
-            right.setTextColor_(AppKit.NSColor.tertiaryLabelColor())
-            right.setAlignment_(AppKit.NSTextAlignmentRight)
-            right.setFrame_(((w - 68, (h - 16) / 2), (60, 16)))
-            self.addSubview_(right)
+        right = _label(detail, 11.5)
+        right.setTextColor_(AppKit.NSColor.tertiaryLabelColor())
+        right.setAlignment_(AppKit.NSTextAlignmentRight)
+        right.setFrame_(((w - 108, (h - 16) / 2), (100, 16)))
+        self.addSubview_(right)
+        self._right = right
         area = AppKit.NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
             ((0, 0), (w, h)),
             AppKit.NSTrackingMouseEnteredAndExited | AppKit.NSTrackingActiveAlways,
@@ -570,6 +570,9 @@ class _RowButton(AppKit.NSButton):
 
     def setLabel_(self, text):
         self._left.setStringValue_(text)
+
+    def setDetail_(self, text):
+        self._right.setStringValue_(text)
 
     def mouseEntered_(self, _event):
         self.layer().setBackgroundColor_(
@@ -1591,7 +1594,7 @@ class StatusBarController(NSObject):
         v.addSubview_(self._sep)
 
         journal = _RowButton.alloc().initWithFrame_title_detail_(
-            ((_PAD, 0), (rw + 12, 24)), "Open journal", ""
+            ((_PAD, 0), (rw + 12, 24)), "Open journal", "Experimental"
         )
         journal.setTarget_(self)
         journal.setAction_("onOpenJournal:")
@@ -2115,6 +2118,7 @@ class StatusBarController(NSObject):
                 self._sections = None
                 self._header_day = None  # puts the date back
                 self._journal_row.setLabel_("Open journal")
+                self._journal_row.setDetail_("Experimental")
                 self._journal_row.setAction_("onOpenJournal:")
                 self._layout()  # the switches come back
             return False
@@ -2137,6 +2141,7 @@ class StatusBarController(NSObject):
             self._layout()
             self._journal_row.setAction_("onStartRecording:")
         self._journal_row.setLabel_("Done" if self._running else "Start recording")
+        self._journal_row.setDetail_("")
         return True
 
     @objc.python_method
