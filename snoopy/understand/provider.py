@@ -51,6 +51,17 @@ def cost(model: str, tier: str, input_tokens: int, output_tokens: int) -> float:
     return usd / 2 if tier in ("flex", "batch") else usd
 
 
+def _report_call(on_call: Callable[[str, Usage, bool], None] | None, purpose: str,
+                 usage: Usage, ok: bool) -> None:
+    """Tell ``on_call`` about one call; accounting must never break a call."""
+    if on_call is None:
+        return
+    try:
+        on_call(purpose, usage, ok)
+    except Exception as e:  # noqa: BLE001
+        log.warning("[understand] could not record call: %s", e)
+
+
 @dataclass
 class OpenAIProvider:
     api_key: str = field(repr=False)
@@ -109,12 +120,7 @@ class OpenAIProvider:
         return out
 
     def _record(self, purpose: str, usage: Usage, ok: bool) -> None:
-        if self.on_call is None:
-            return
-        try:
-            self.on_call(purpose, usage, ok)
-        except Exception as e:  # noqa: BLE001 - accounting must never break a call
-            log.warning("[understand] could not record call: %s", e)
+        _report_call(self.on_call, purpose, usage, ok)
 
     def _post(self, body: dict) -> dict:
         req = urllib.request.Request(
@@ -202,12 +208,12 @@ class OllamaProvider:
             except json.JSONDecodeError:
                 raise ModelError(f"not JSON: {text[:200]}") from None
         except ModelError:
-            OpenAIProvider._record(self, schema_name,  # type: ignore[arg-type]
+            _report_call(self.on_call, schema_name,
                                    Usage(tier="local", seconds=time.monotonic() - t0), ok=False)
             raise
         self.last_usage = Usage(data.get("prompt_eval_count", 0), data.get("eval_count", 0),
                                 "local", 0.0, time.monotonic() - t0)
-        OpenAIProvider._record(self, schema_name, self.last_usage, ok=True)  # type: ignore[arg-type]
+        _report_call(self.on_call, schema_name, self.last_usage, ok=True)
         sft.record(schema_name, f"ollama:{self.model}", prompt, images, schema, out,
                    self.last_usage)
         return out
@@ -273,12 +279,12 @@ class MlxProvider:
                            enable_thinking=False)
             out = json.loads(res.text)
         except Exception as e:  # noqa: BLE001 - any MLX failure is a failed call
-            OpenAIProvider._record(self, schema_name,  # type: ignore[arg-type]
+            _report_call(self.on_call, schema_name,
                                    Usage(tier="local", seconds=time.monotonic() - t0), ok=False)
             raise ModelError(f"mlx: {e}") from None
         self.last_usage = Usage(res.prompt_tokens, res.generation_tokens, "local", 0.0,
                                 time.monotonic() - t0)
-        OpenAIProvider._record(self, schema_name, self.last_usage, ok=True)  # type: ignore[arg-type]
+        _report_call(self.on_call, schema_name, self.last_usage, ok=True)
         sft.record(schema_name, self.name, prompt, images, schema, out, self.last_usage)
         return out
 
@@ -308,41 +314,44 @@ class ClaudeProvider:
     def json(self, prompt: str, schema: dict, schema_name: str,
              images: Sequence[bytes] = (), effort: str | None = None) -> dict:
         import anthropic
+        from anthropic.types import MessageParam, OutputConfigParam
 
-        content: list[dict] = [
+        content: list = [
             {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
                                          "data": base64.standard_b64encode(img).decode()}}
             for img in images]
         content.append({"type": "text", "text": prompt})
         client = anthropic.Anthropic(api_key=self.api_key, timeout=self.timeout_s)
-        output: dict = {"format": {"type": "json_schema", "schema": schema}}
+        output: OutputConfigParam = {"format": {"type": "json_schema", "schema": schema}}
         if effort:
-            output["effort"] = effort
+            output["effort"] = effort  # ty: ignore[invalid-assignment] - callers pass low/medium/high
+        messages: list[MessageParam] = [{"role": "user", "content": content}]
         t0 = time.monotonic()
         try:
             # Streamed: a long day's answer can outlast a plain request's timeout.
             with client.messages.stream(
                     model=self.model, max_tokens=64000, output_config=output,
-                    messages=[{"role": "user", "content": content}]) as s:
+                    messages=messages) as s:
                 msg = s.get_final_message()
         except anthropic.APIStatusError as e:
-            self._record(schema_name, Usage(seconds=time.monotonic() - t0), ok=False)
+            _report_call(self.on_call, schema_name, Usage(seconds=time.monotonic() - t0),
+                         ok=False)
             raise ModelError(f"HTTP {e.status_code}: {str(e)[:300]}") from None
         except anthropic.APIConnectionError as e:
-            self._record(schema_name, Usage(seconds=time.monotonic() - t0), ok=False)
+            _report_call(self.on_call, schema_name, Usage(seconds=time.monotonic() - t0),
+                         ok=False)
             raise ModelError(f"network: {e}") from None
         if msg.stop_reason == "refusal":
-            self._record(schema_name, Usage(seconds=time.monotonic() - t0), ok=False)
+            _report_call(self.on_call, schema_name, Usage(seconds=time.monotonic() - t0),
+                         ok=False)
             raise ModelError("refused")
         inp, out = msg.usage.input_tokens, msg.usage.output_tokens
         self.last_usage = Usage(inp, out, "default", cost(self.model, "default", inp, out),
                                 time.monotonic() - t0)
-        self._record(schema_name, self.last_usage, ok=True)
+        _report_call(self.on_call, schema_name, self.last_usage, ok=True)
         result = json.loads(next(b.text for b in msg.content if b.type == "text"))
         sft.record(schema_name, self.model, prompt, images, schema, result, self.last_usage)
         return result
-
-    _record = OpenAIProvider._record
 
 
 def get_provider():
