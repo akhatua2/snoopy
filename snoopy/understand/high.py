@@ -84,7 +84,7 @@ the parts of what {owner} did, in time order (P1, P2…). Say what the day was \
 about, at the highest level: the few stories {owner} would name if a friend \
 asked how the day went.
 
-{earlier}stories: three to six for a full day, fewer for a short one. A story \
+{earlier}{body}stories: three to six for a full day, fewer for a short one. A story \
 is a project, a person or group, or a part of life (sleep, a ride, a show). \
 All the work on one project that day is one story, breaks and all: every \
 Snoopy session is the one Snoopy story. Never a catch-all story \
@@ -288,6 +288,48 @@ def _earlier(conn, d: str) -> str:
     return f"The day before, for context only (not rows to write):\n{lines}\n\n"
 
 
+def _clock(iso: str | None) -> str:
+    """'23:52' from Oura's '2026-12-07T23:52:11-08:00'."""
+    try:
+        return dt.datetime.fromisoformat(iso).astimezone().strftime("%H:%M")
+    except (TypeError, ValueError):
+        return ""
+
+
+def _body(conn, d: str) -> str:
+    """What the Oura ring said about the night before and the day, as a line
+    for the prompt, or "" when there's no ring data for the day."""
+    try:
+        r = conn.execute(
+            "SELECT total_sleep_s, bedtime_start, bedtime_end, sleep_score, "
+            "readiness_score, lowest_heart_rate, avg_hrv, steps "
+            "FROM oura_daily WHERE day = ?", (d,)).fetchone()
+    except sqlite3.OperationalError:  # no oura table
+        return ""
+    if not r:
+        return ""
+    slept, a, b, sleep, ready, hr, hrv, steps = r
+    bits = []
+    if slept:
+        span = f" ({_clock(a)} to {_clock(b)})" if _clock(a) and _clock(b) else ""
+        h, m = divmod(round(slept / 60), 60)
+        bits.append(f"slept {h} hours {m} minutes{span}")
+    for name, v in (("sleep score", sleep), ("readiness", ready),
+                    ("lowest heart rate", hr), ("HRV", hrv)):
+        if v is not None:
+            bits.append(f"{name} {round(v)}")
+    if steps:
+        bits.append(f"{steps:,} steps")
+    if not bits:
+        return ""
+    return ("From the ring, for context only: " + ", ".join(bits) + ". Scores are "
+            "out of 100, 85 and up is great, under 70 is a rough night. The sleep "
+            "story's headline says how long and how well the night went in plain "
+            "words (\"Got under five hours, a rough night\"), not the numbers "
+            "beyond the hours. Elsewhere mention it only where it explains the "
+            "day, like a slow start after a short night.\n\n")
+
+
 def _build_day(conn, provider, d: str, ps: list[dict], by_day, now: float) -> int:
     ps = sorted(ps, key=lambda p: p["start"])
     pid = {f"P{n}": p for n, p in enumerate(ps, 1)}
@@ -300,7 +342,8 @@ def _build_day(conn, provider, d: str, ps: list[dict], by_day, now: float) -> in
     today = d == dt.date.fromtimestamp(now).isoformat()
     when = "day so far" if today else dt.date.fromisoformat(d).strftime("%A, %B %-d")
     raw = provider.json(STORY_PROMPT.format(owner=journal._owner(), when=when,
-                                            earlier=_earlier(conn, d), entries="\n".join(lines)),
+                                            earlier=_earlier(conn, d), body=_body(conn, d),
+                                            entries="\n".join(lines)),
                         STORY_SCHEMA, "high_story", effort="medium")
     rows = place_stories(raw, pid)
     old = [u for (u,) in conn.execute(

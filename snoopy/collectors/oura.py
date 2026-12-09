@@ -1,7 +1,8 @@
 """Oura Ring collector — pulls daily sleep, readiness, and activity from the Oura API v2.
 
-Polls once per day. Fetches the last 2 days to handle timezone edges
-and late syncs. Upserts into oura_daily keyed on day.
+Checks every few hours. Fetches from two days before the last stored day
+(so late ring syncs and timezone edges get filled in), or the last 30 days on a
+first run, so any gap backfills by itself. Upserts into oura_daily keyed on day.
 """
 
 import json
@@ -53,10 +54,15 @@ def _fetch_all(token: str, start_date: str, end_date: str) -> dict[str, list]:
     results = {}
     for ep in _ENDPOINTS:
         try:
-            resp = _api_get(ep, {
-                "start_date": start_date, "end_date": end_date,
-            }, token)
-            results[ep] = resp.get("data", [])
+            params = {"start_date": start_date, "end_date": end_date}
+            items: list = []
+            for _ in range(50):  # long ranges come back in pages
+                resp = _api_get(ep, params, token)
+                items += resp.get("data", [])
+                if not resp.get("next_token"):
+                    break
+                params = {**params, "next_token": resp["next_token"]}
+            results[ep] = items
         except Exception:
             log.exception("[oura] failed to fetch %s", ep)
             results[ep] = []
@@ -131,6 +137,15 @@ def _merge_by_day(raw: dict[str, list]) -> dict[str, dict]:
     return days
 
 
+def _start_day(db, today):
+    """Two days before the newest stored day, or 30 days back if there's none."""
+    row = db._ensure_conn().execute("SELECT max(day) FROM oura_daily").fetchone()
+    if row and row[0]:
+        last = datetime.strptime(row[0], "%Y-%m-%d").date()
+        return min(last, today) - timedelta(days=2)
+    return today - timedelta(days=30)
+
+
 class OuraCollector(BaseCollector):
     name = "oura"
     interval = config.OURA_INTERVAL
@@ -146,8 +161,8 @@ class OuraCollector(BaseCollector):
 
         now = time.time()
         today = datetime.now(timezone.utc).date()
-        start = (today - timedelta(days=2)).isoformat()
-        end = today.isoformat()
+        start = _start_day(self.db, today).isoformat()
+        end = (today + timedelta(days=1)).isoformat()
 
         raw = _fetch_all(self._token, start, end)
         merged = _merge_by_day(raw)

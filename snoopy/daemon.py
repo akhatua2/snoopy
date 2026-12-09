@@ -33,6 +33,7 @@ from snoopy.collectors.messages import MessagesCollector
 from snoopy.collectors.network import NetworkCollector
 from snoopy.collectors.notes import NotesCollector
 from snoopy.collectors.notifications import NotificationCollector
+from snoopy.collectors.oura import OuraCollector
 from snoopy.collectors.pagecontent import PageContentCollector
 from snoopy.collectors.playing import PlayingCollector
 from snoopy.collectors.reminders import RemindersCollector
@@ -75,6 +76,7 @@ ALL_COLLECTORS = [
     AppLifecycleCollector,
     BatteryCollector,
     CalendarCollector,
+    OuraCollector,
     MailCollector,
     NotesCollector,
     RemindersCollector,

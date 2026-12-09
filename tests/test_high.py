@@ -79,3 +79,18 @@ def test_a_small_story_joins_the_one_it_sat_in():
                         "parts": ["P2"]}], "links": [], "steps": []}
     rows = high.place_stories(raw, pid)
     assert len(rows) == 1 and len(rows[0]["parts"]) == 2
+
+
+def test_body_line_from_oura(tmp_path):
+    import sqlite3
+    from snoopy.understand import high
+    c = sqlite3.connect(tmp_path / "x.db")
+    assert high._body(c, "2026-12-08") == ""          # no oura table
+    c.execute("CREATE TABLE oura_daily (day TEXT, total_sleep_s INT, bedtime_start TEXT, "
+              "bedtime_end TEXT, sleep_score INT, readiness_score INT, "
+              "lowest_heart_rate INT, avg_hrv REAL, steps INT)")
+    c.execute("INSERT INTO oura_daily VALUES ('2026-12-08', 17280, NULL, NULL, 68, 70, 51, 89.4, 9250)")
+    line = high._body(c, "2026-12-08")
+    assert "slept 4 hours 48 minutes" in line and "sleep score 68" in line
+    assert "HRV 89" in line and "9,250 steps" in line
+    assert high._body(c, "2026-12-09") == ""

@@ -235,3 +235,30 @@ class TestOuraCollector:
         c.collect()
 
         assert db.count("oura_daily") == 2
+
+
+def test_start_day_backfills_from_last_stored(db):
+    from datetime import date
+    from snoopy.collectors.oura import _start_day
+    today = date(2026, 12, 9)
+    assert _start_day(db, today) == date(2026, 11, 9)  # nothing stored: 30 days back
+    conn = db._ensure_conn()
+    conn.execute("INSERT INTO oura_daily (timestamp, day, first_seen, last_seen) VALUES (0, '2026-07-23', 0, 0)")
+    conn.commit()
+    assert _start_day(db, today) == date(2026, 7, 21)
+
+
+def test_fetch_all_follows_pages(monkeypatch):
+    from snoopy.collectors import oura
+    calls = []
+
+    def fake_get(ep, params, token):
+        calls.append((ep, params.get("next_token")))
+        if params.get("next_token"):
+            return {"data": [{"day": "b"}], "next_token": None}
+        return {"data": [{"day": "a"}], "next_token": "t1"}
+
+    monkeypatch.setattr(oura, "_api_get", fake_get)
+    got = oura._fetch_all("x", "2026-01-01", "2026-12-01")
+    assert [i["day"] for i in got["daily_sleep"]] == ["a", "b"]
+    assert ("daily_sleep", "t1") in calls

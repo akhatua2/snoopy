@@ -61,7 +61,7 @@ CAMERA_OUT = Path(tempfile.gettempdir()) / "snoopy_camera.json"
 CAMERA_INTERVAL = int(os.environ.get("SNOOPY_CAMERA_INTERVAL", "300"))  # 0 = off
 # Where the location helper writes its latest answer (the setup checklist reads it).
 LOCATION_OUT = Path(tempfile.gettempdir()) / "snoopy_location.json"
-OURA_INTERVAL = 86400       # once per day
+OURA_INTERVAL = 3 * 3600    # the ring syncs whenever the phone app opens
 OURA_PAT = os.environ.get("OURA_PAT", "")
 USER_NAMES = frozenset(
     n.strip() for n in os.environ.get("SNOOPY_USER_NAMES", "").split(",") if n.strip()
