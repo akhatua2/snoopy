@@ -131,3 +131,13 @@ def test_each_person_gets_their_own_chat_app():
     ]}]
     via = _chat_apps(parts, {"Daniel", "Mangs", "Rahul"}, {"Daniel Fried": "Daniel"})
     assert via == {"Daniel": "Slack", "Mangs": "WhatsApp"}   # Rahul has none, so no badge
+
+
+def test_window_replies_are_handed_over_as_nsstrings():
+    import objc
+
+    from snoopy.app.window import reply_js
+    js = reply_js({"id": 1, "ok": True, "result": {"shots": {"1": "data:image/jpeg;base64,AA"}}})
+    # A plain str would cross to AppKit as a proxy that is never freed.
+    assert isinstance(js, objc.pyobjc_unicode)
+    assert js.startswith("window.__snoopyReply(") and '"ok": true' in js
