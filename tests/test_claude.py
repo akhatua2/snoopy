@@ -23,6 +23,37 @@ def buf(db):
     return EventBuffer(db)
 
 
+class _FakeWatch:
+    """Stands in for FSEvents: reports exactly the changes a test names."""
+    last: "_FakeWatch | None" = None
+
+    def __init__(self, root, suffix, latency):
+        self.changed: set[str] = set()
+        self.rescan = False
+        _FakeWatch.last = self
+
+    def start(self):
+        return True
+
+    def take(self):
+        out = (self.changed, self.rescan)
+        self.changed, self.rescan = set(), False
+        return out
+
+    def stop(self):
+        pass
+
+
+@pytest.fixture(autouse=True)
+def fake_watch(monkeypatch):
+    monkeypatch.setattr("snoopy.collectors._fswatch.Watcher", _FakeWatch)
+
+
+def _report(*paths):
+    assert _FakeWatch.last is not None
+    _FakeWatch.last.changed |= {str(p) for p in paths}
+
+
 def _write_transcript(path, entries):
     with open(path, "w") as f:
         for e in entries:
@@ -121,7 +152,53 @@ class TestClaudeCollector:
             entry = {"type": "user", "timestamp": "2026-02-25T10:00:01Z",
                      "message": {"content": "second"}}
             f.write(json.dumps(entry) + "\n")
+        _report(transcript)
 
         c.collect()
         buf.flush()
         assert db.count("claude_events") == 1
+
+
+def _append(path, ts, text):
+    with open(path, "a") as f:
+        f.write(json.dumps({"type": "user", "timestamp": ts, "message": {"content": text}}) + "\n")
+
+
+class TestClaudeCollectorWatching:
+    def _indexed(self, buf, db, tmp_path, monkeypatch, names):
+        root = tmp_path / "projects" / "p"
+        root.mkdir(parents=True)
+        monkeypatch.setattr("snoopy.config.CLAUDE_PROJECTS_DIR", tmp_path / "projects")
+        paths = [root / n for n in names]
+        for p in paths:
+            _append(p, "2026-02-25T10:00:00Z", "old")
+        c = ClaudeCollector(buf, db)
+        c.setup()
+        c.collect()  # first run: indexes, imports nothing
+        time.sleep(0.05)  # so appends get a newer mtime
+        return c, paths
+
+    def test_reads_only_the_transcripts_fsevents_reported(self, buf, db, tmp_path, monkeypatch):
+        c, (a, b) = self._indexed(buf, db, tmp_path, monkeypatch, ["a.jsonl", "b.jsonl"])
+        _append(a, "2026-02-25T10:00:01Z", "in a")
+        _append(b, "2026-02-25T10:00:02Z", "in b")
+        _report(a)
+        c.collect()
+        buf.flush()
+        assert [r[0] for r in db.query("SELECT content_preview FROM claude_events")] == ["in a"]
+
+    def test_walks_the_folder_when_fsevents_lost_track(self, buf, db, tmp_path, monkeypatch):
+        c, (a, b) = self._indexed(buf, db, tmp_path, monkeypatch, ["a.jsonl", "b.jsonl"])
+        _append(b, "2026-02-25T10:00:02Z", "in b")
+        assert _FakeWatch.last is not None
+        _FakeWatch.last.rescan = True
+        c.collect()
+        buf.flush()
+        assert [r[0] for r in db.query("SELECT content_preview FROM claude_events")] == ["in b"]
+
+    def test_forgets_a_transcript_reported_deleted(self, buf, db, tmp_path, monkeypatch):
+        c, (a,) = self._indexed(buf, db, tmp_path, monkeypatch, ["a.jsonl"])
+        a.unlink()
+        _report(a)
+        c.collect()
+        assert str(a) not in json.loads(c.get_watermark())

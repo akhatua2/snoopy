@@ -22,6 +22,7 @@ from pathlib import Path
 import snoopy.config as config
 from snoopy._native import parse_transcript as _parse_transcript_rs
 from snoopy.buffer import Event
+from snoopy.collectors import _fswatch
 from snoopy.collectors.base import BaseCollector
 from snoopy.redact import redact
 
@@ -122,6 +123,10 @@ class ClaudeCollector(BaseCollector):
 
     def setup(self) -> None:
         self._file_state: dict[str, tuple[float, int]] = {}
+        # Which transcripts changed, from FSEvents: walking the whole folder
+        # (thousands of files) every cycle was most of this collector's cost.
+        self._watch: _fswatch.Watcher | None = None
+        self._said_cant_watch = False
         saved = self.get_watermark()
         if saved:
             try:
@@ -242,10 +247,37 @@ class ClaudeCollector(BaseCollector):
             log.info("[%s] seeded %d transcripts for backfill", self.name, len(state))
         return state
 
+    def teardown(self) -> None:
+        if self._watch is not None:
+            self._watch.stop()
+            self._watch = None
+
+    def _changed_transcripts(self, projects_dir: Path) -> tuple[list[Path], bool]:
+        """The transcripts to look at this cycle, and whether that's all of them.
+
+        The whole folder is walked once after starting (to catch what changed
+        while Snoopy wasn't running) and whenever FSEvents loses track;
+        otherwise only the files it reported."""
+        if self._watch is None:
+            # Batched at the collector's own pace: no point hearing sooner.
+            watch = _fswatch.Watcher(projects_dir, ".jsonl", latency=self.interval)
+            if watch.start():
+                self._watch = watch
+            elif not self._said_cant_watch:
+                self._said_cant_watch = True
+                log.warning("[%s] can't watch %s for changes; walking it every cycle",
+                            self.name, projects_dir)
+            return list(projects_dir.rglob("*.jsonl")), True
+        changed, rescan = self._watch.take()
+        if rescan:
+            return list(projects_dir.rglob("*.jsonl")), True
+        return [Path(p) for p in sorted(changed)], False
+
     def collect(self) -> None:
         projects_dir = config.CLAUDE_PROJECTS_DIR
         if not projects_dir.exists():
             return
+        paths, walked = self._changed_transcripts(projects_dir)
 
         # First run: record current file positions without importing history
         if not self._initialized:
@@ -264,9 +296,14 @@ class ClaudeCollector(BaseCollector):
         all_events: list[Event] = []
         session_rows: list[tuple] = []
         batch: set[tuple] = set()
-        for jsonl_path in projects_dir.rglob("*.jsonl"):
+        forgotten = 0
+        for jsonl_path in paths:
             str_path = str(jsonl_path)
-            current_mtime = jsonl_path.stat().st_mtime
+            try:
+                current_mtime = jsonl_path.stat().st_mtime
+            except FileNotFoundError:  # reported because it was deleted or moved
+                forgotten += self._file_state.pop(str_path, None) is not None
+                continue
             prev_mtime, prev_offset = self._file_state.get(str_path, (0.0, 0))
 
             if current_mtime <= prev_mtime:
@@ -286,12 +323,15 @@ class ClaudeCollector(BaseCollector):
         self.db.upsert_claude_sessions(session_rows)
 
         # Forget transcripts that no longer exist (the watermark had grown to
-        # ~155 KB of dead paths, rewritten every cycle).
-        stale = [p for p in self._file_state if not Path(p).exists()]
-        for p in stale:
-            del self._file_state[p]
+        # ~155 KB of dead paths, rewritten every cycle). Between walks, FSEvents
+        # reports each deletion, handled above.
+        if walked:
+            stale = [p for p in self._file_state if not Path(p).exists()]
+            for p in stale:
+                del self._file_state[p]
+            forgotten += len(stale)
 
-        if all_events or stale:
+        if all_events or forgotten:
             self.set_watermark(json.dumps(self._file_state))
         if all_events:
             self.buffer.push_many(all_events)
