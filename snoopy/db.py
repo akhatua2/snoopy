@@ -33,7 +33,7 @@ _VALID_TABLES = frozenset({
     "reminder_events", "zoom_events", "slack_events",
     "whatsapp_events", "page_content_events", "dock_events", "playing_events",
     "chat_messages", "git_events",
-    "screen_frames", "screen_notes", "model_calls",
+    "screen_frames", "screen_notes", "camera_frames", "model_calls",
     "collector_state", "daemon_health",
 })
 
@@ -477,6 +477,17 @@ CREATE TABLE IF NOT EXISTS screen_frames (
     note_id INTEGER         -- the screen_notes row that read this frame
 );
 CREATE INDEX IF NOT EXISTS idx_screen_frames_ts ON screen_frames(timestamp);
+
+CREATE TABLE IF NOT EXISTS camera_frames (
+    id INTEGER PRIMARY KEY,
+    timestamp REAL NOT NULL,
+    trigger TEXT,           -- timer | unlock
+    path TEXT,
+    width INTEGER,
+    height INTEGER,
+    bytes INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_camera_frames_ts ON camera_frames(timestamp);
 
 CREATE TABLE IF NOT EXISTS screen_notes (
     id INTEGER PRIMARY KEY,

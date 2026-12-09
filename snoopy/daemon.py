@@ -26,6 +26,7 @@ from snoopy.collectors.discord import DiscordCollector
 from snoopy.collectors.dock import DockCollector
 from snoopy.collectors.filesystem import FilesystemCollector
 from snoopy.collectors.git import GitCollector
+from snoopy.collectors.camera import CameraCollector
 from snoopy.collectors.location import LocationCollector
 from snoopy.collectors.mail import MailCollector
 from snoopy.collectors.messages import MessagesCollector
@@ -85,6 +86,7 @@ ALL_COLLECTORS = [
     PlayingCollector,
     DockCollector,
     ScreenCollector,
+    CameraCollector,
     UnderstandCollector,
 ]
 

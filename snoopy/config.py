@@ -55,6 +55,10 @@ CALENDAR_HELPER = Path(__file__).resolve().parent.parent / "helpers" / "Calendar
 LOCATION_HELPER = Path(__file__).resolve().parent.parent / "helpers" / "LocationHelper.app"
 AUDIO_HELPER = Path(__file__).resolve().parent.parent / "helpers" / "AudioHelper.app"
 AUDIO_DIR = DATA_DIR / "audio"   # <day>/<HHMMSS>-mic.m4a, -sys.m4a and .json
+CAMERA_HELPER = Path(__file__).resolve().parent.parent / "helpers" / "CameraHelper.app"
+CAMERA_DIR = DATA_DIR / "camera"  # <day>/<HHMMSS>.jpg
+CAMERA_OUT = Path(tempfile.gettempdir()) / "snoopy_camera.json"
+CAMERA_INTERVAL = int(os.environ.get("SNOOPY_CAMERA_INTERVAL", "300"))  # 0 = off
 # Where the location helper writes its latest answer (the setup checklist reads it).
 LOCATION_OUT = Path(tempfile.gettempdir()) / "snoopy_location.json"
 OURA_INTERVAL = 86400       # once per day
