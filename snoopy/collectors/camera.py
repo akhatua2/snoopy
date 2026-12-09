@@ -3,8 +3,8 @@
 Whenever the screen is on and unlocked it takes one photo every
 CAMERA_INTERVAL seconds, and one right after you unlock, so the timeline can
 tell whether you were at the Mac and what you looked like doing it. Nothing
-is taken while the screen is locked or asleep, or while another app (a call)
-is using the camera.
+is taken while the screen is locked or asleep, while another app (a call)
+is using the camera, or while the camera switch in the menu-bar panel is off.
 
 macOS only grants the camera to an app bundle that says why, so the photo
 comes from Snoopy's own CameraHelper.app (helpers/), launched with `open`
@@ -74,6 +74,19 @@ def due(now: float, last: float, screen_on: bool, was_on: bool, every: float) ->
     return None
 
 
+def camera_on() -> bool:
+    """Whether the panel's camera switch is on."""
+    return not config.CAMERA_OFF.exists()
+
+
+def set_camera_on(on: bool) -> None:
+    if on:
+        config.CAMERA_OFF.unlink(missing_ok=True)
+    else:
+        config.CAMERA_OFF.parent.mkdir(parents=True, exist_ok=True)
+        config.CAMERA_OFF.touch()
+
+
 class CameraCollector(BaseCollector):
     name = "camera"
     interval = 15.0  # how often to check; photos come every CAMERA_INTERVAL
@@ -85,7 +98,8 @@ class CameraCollector(BaseCollector):
     def collect(self) -> None:
         now = time.time()
         screen_on = not _is_screen_locked() and not display_asleep()
-        trigger = due(now, self._last, screen_on, self._was_on, config.CAMERA_INTERVAL)
+        every = config.CAMERA_INTERVAL if camera_on() else 0
+        trigger = due(now, self._last, screen_on, self._was_on, every)
         self._was_on = screen_on
         if trigger is None or not config.CAMERA_HELPER.exists():
             return

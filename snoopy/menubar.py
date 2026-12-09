@@ -33,8 +33,9 @@ import objc
 from Foundation import NSNotificationCenter, NSObject, NSTimer
 from PyObjCTools import AppHelper
 
-from snoopy import audio, calls, cat_icon, rec_pill
+from snoopy import audio, calls, cat_icon, rec_pill, switches
 from snoopy.collectors import permissions
+from snoopy.collectors.camera import camera_on, set_camera_on
 
 # Layer colours go through NSColor.CGColor(), which PyObjC hands back as an
 # opaque pointer; it works, but warns on every call.
@@ -1006,7 +1007,6 @@ class StatusBarController(NSObject):
         self._peek_until = time.monotonic() + cat_icon.PEEK_DURATION if self._running else 0.0
         self._wake_until = 0.0
         self._icon_key = None
-        self._panel_key = None
         self._setup_asked: set[str] = set()   # Allow clicked this session
         self._setup_perms: list = []
         self._setup_key = None
@@ -1059,28 +1059,28 @@ class StatusBarController(NSObject):
         v = _Flipped.alloc().initWithFrame_(((0, 0), (_W, h)))
         bg.addSubview_(v)
 
-        # Header: cat, name + status, recording switch.
-        self._cat_view = AppKit.NSImageView.alloc().initWithFrame_(((_PAD, 12), (40, 40)))
-        v.addSubview_(self._cat_view)
-        title = _label("Snoopy", 13, AppKit.NSFontWeightSemibold)
-        title.setFrame_(((64, 15), (130, 17)))
-        v.addSubview_(title)
-        self._status = _label("", 11, secondary=True)
-        self._status.setFrame_(((64, 34), (_W - _PAD - 64 - 52, 15)))
-        v.addSubview_(self._status)
-        # An issue shows as the status line itself; clicking it opens the fix.
-        self._status_btn = _LinkButton.alloc().initWithFrame_(self._status.frame())
-        self._status_btn.setBordered_(False)
-        self._status_btn.setTitle_("")
-        self._status_btn.setTransparent_(True)
-        self._status_btn.setTarget_(self)
-        self._status_btn.setAction_("onFixIssue:")
-        self._status_btn.setHidden_(True)
-        v.addSubview_(self._status_btn)
-        self._switch = AppKit.NSSwitch.alloc().initWithFrame_(((_W - _PAD - 40, 21), (40, 22)))
-        self._switch.setTarget_(self)
-        self._switch.setAction_("onToggleDaemon:")
-        v.addSubview_(self._switch)
+        # A problem shows as an orange strip across the top; clicking it fixes it.
+        self._issue = _LinkButton.alloc().initWithFrame_(((_PAD - 4, 10), (_W - 2 * _PAD + 8, 28)))
+        self._issue.setBordered_(False)
+        self._issue.setTitle_("")
+        self._issue.setWantsLayer_(True)
+        self._issue.layer().setCornerRadius_(9)
+        amber = AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(1, 159 / 255, 10 / 255, 0.12)
+        self._issue.layer().setBackgroundColor_(amber.CGColor())
+        self._issue.setTarget_(self)
+        self._issue.setAction_("onFixIssue:")
+        self._issue.setHidden_(True)
+        orange = AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(1, 185 / 255, 80 / 255, 0.95)
+        self._issue_text = _label("", 12)
+        self._issue_text.setTextColor_(orange)
+        self._issue_text.setFrame_(((10, 6), (_W - 2 * _PAD - 50, 16)))
+        self._issue_fix = _label("Fix", 12, AppKit.NSFontWeightSemibold)
+        self._issue_fix.setTextColor_(orange)
+        self._issue_fix.setAlignment_(AppKit.NSTextAlignmentRight)
+        self._issue_fix.setFrame_(((_W - 2 * _PAD - 50, 6), (44, 16)))
+        for label in (self._issue_text, self._issue_fix):
+            self._issue.addSubview_(label)
+        v.addSubview_(self._issue)
 
         # "Today", with the date beside it, then the timeline.
         # The title sits in a strip that clips it, so it can slide up out of
@@ -1110,6 +1110,13 @@ class StatusBarController(NSObject):
         self._title_btn.setTarget_(self)
         self._title_btn.setAction_("onToday:")
         v.addSubview_(self._title_btn)
+        # Snoopy and the camera, on the right of the Today line.
+        self._snoopy_sw = switches.snoopy_switch((0, 0))
+        self._snoopy_sw.on_click = self._toggle_daemon
+        self._camera_sw = switches.camera_switch((0, 0))
+        self._camera_sw.on_click = self._toggle_camera
+        v.addSubview_(self._snoopy_sw)
+        v.addSubview_(self._camera_sw)
         self._header_day: int | None = None  # set on the first update
         self._days: dict[int, list[TimelineRow]] = {}  # earlier days loaded so far
         self._day_starts: list[tuple[int, float]] = []
@@ -1150,13 +1157,19 @@ class StatusBarController(NSObject):
 
     def _layout(self):
         """Stack the sections top-down and size the panel to fit."""
-        y = 64
+        y = 8
+        if not self._issue.isHidden():
+            y += 34
         self._today.sizeToFit()
         tw = self._today.frame().size.width
+        cam_x = _W - 12 - switches.W
+        snoopy_x = cam_x - 10 - switches.W
         self._hdr.setFrame_(((0, y), (_W, _HDR_H)))
         self._today.setFrameOrigin_((_PAD + 2, 4))
-        self._date.setFrame_(((_PAD + tw + 8, 9), (_W - tw - 3 * _PAD, 15)))
+        self._date.setFrame_(((_PAD + tw + 8, 9), (snoopy_x - _PAD - tw - 14, 15)))
         self._title_btn.setFrame_(((_PAD, y + 2), (tw + 6, 26)))
+        self._snoopy_sw.setFrameOrigin_((snoopy_x, y + 3))
+        self._camera_sw.setFrameOrigin_((cam_x, y + 3))
         y += 34
         rw = _W - 2 * _PAD
         # Always the same height, whatever is loaded: short days sit at its
@@ -1374,9 +1387,8 @@ class StatusBarController(NSObject):
         if key != self._icon_key:
             self._icon_key = key
             self._item.button().setImage_(cat_icon.render(p, mono=True, height=18))
-        if self._panel.isVisible() and key != self._panel_key:
-            self._panel_key = key
-            self._cat_view.setImage_(cat_icon.render(p, mono=False, height=40))
+        if self._panel.isVisible():
+            self._snoopy_sw.setNeedsDisplay_(True)  # the knob cat blinks and breathes
 
     # ── Record pill ─────────────────────────────────────────────────────
 
@@ -1573,36 +1585,41 @@ class StatusBarController(NSObject):
     # ── Panel content ───────────────────────────────────────────────────
 
     def _update_header(self):
-        self._switch.setState_(
-            AppKit.NSControlStateValueOn if self._running else AppKit.NSControlStateValueOff
-        )
+        self._update_switches(animate=False)
         if self._update_setup():
             return
+        issue = self._stats.issue if self._running and self._problems else None
+        self._show_issue(issue)
         s = self._stats
-        issue = s.issue if self._running and self._problems else None
-        if issue:
-            # Minimal: the status line turns amber and says what's wrong.
-            # The › says it goes somewhere, like the day arrows.
-            self._status.setStringValue_(f"{issue[0]} ›")
-            self._status.setTextColor_(
-                AppKit.NSColor.systemOrangeColor().colorWithAlphaComponent_(0.9))
-            fix = "fix" if issue[2] else "open the log"
-            self._status.setToolTip_(f"{issue[1]} · click to {fix}")
-        else:
-            self._status.setStringValue_("Recording" if self._running else "Paused")
-            self._status.setTextColor_(AppKit.NSColor.secondaryLabelColor())
-            self._status.setToolTip_(None)
-        self._status_btn.setHidden_(issue is None)
-        if issue:  # only the text is clickable, not the empty space after it
-            f = self._status.frame()
-            w = min(f.size.width, self._status.attributedStringValue().size().width + 4)
-            self._status_btn.setFrame_((f.origin, (w, f.size.height)))
-            self._panel.invalidateCursorRectsForView_(self._status_btn)
-
         if self._header_day is None or self._today.stringValue() != day_title(self._header_day)[0]:
             self._set_header_day(self._header_day or 0, force=True)
         if s.rows_ok:
             self._update_timeline(s.rows, scroll_to_bottom=self._just_opened)
+
+    @objc.python_method
+    def _update_switches(self, animate: bool):
+        """The camera can only be on while Snoopy is; it keeps its own setting
+        for when Snoopy comes back."""
+        self._snoopy_sw.set_on(self._running, animate)
+        self._camera_sw.set_on(self._running and camera_on(), animate)
+        self._camera_sw.set_enabled(self._running)
+        self._camera_sw.setToolTip_(
+            "Camera" if self._running else "Camera is off while Snoopy is off")
+
+    @objc.python_method
+    def _show_issue(self, issue):
+        """The orange strip over Today, or none; the panel grows down to fit it."""
+        if issue:
+            self._issue_text.setStringValue_(issue[0])
+            self._issue.setToolTip_(issue[1])
+        if self._issue.isHidden() == (issue is None):
+            return
+        self._issue.setHidden_(issue is None)
+        self._layout()
+        if self._panel.isVisible():
+            f = self._panel.frame()
+            y = f.origin.y + f.size.height - self._panel_h  # keep the top edge
+            self._panel.setFrame_display_(((f.origin.x, y), (_W, self._panel_h)), True)
 
     @objc.python_method
     def _update_setup(self) -> bool:
@@ -1613,25 +1630,20 @@ class StatusBarController(NSObject):
             if self._setup_key is not None:  # just finished: back to the timeline
                 self._setup_key = None
                 self._sections = None
-                self._date.setHidden_(False)
+                self._header_day = None  # puts the date back
                 self._journal_row.setLabel_("Open journal")
                 self._journal_row.setAction_("onOpenJournal:")
             return False
         perms = self._setup_perms = setup.check(self._setup_asked)
         allowed = sum(p.state == "ok" for p in perms)
-        self._status.setStringValue_(
-            f"{allowed} of {len(perms)} allowed" if allowed else
-            ("Recording" if self._running else "Not recording yet"))
-        self._status.setTextColor_(AppKit.NSColor.secondaryLabelColor())
-        self._status.setToolTip_(None)
-        self._status_btn.setHidden_(True)
+        self._show_issue(None)
+        self._date.setStringValue_(f"{allowed} of {len(perms)} allowed" if allowed else "")
         title = ("All set" if allowed == len(perms) else
                  "Almost there" if allowed else "Get started")
         key = (title, tuple((p.key, p.state, p.why) for p in perms))
         if key != self._setup_key:
             self._setup_key = key
             self._today.setStringValue_(title)
-            self._date.setHidden_(True)
             view, h = build_checklist(perms, _W - 2 * _PAD, self)
             self._scroll.setDocumentView_(view)
             self._timeline_h = h
@@ -1658,8 +1670,7 @@ class StatusBarController(NSObject):
 
         setup.mark_done()
         if not self._running:
-            self._switch.setState_(AppKit.NSControlStateValueOn)
-            self.onToggleDaemon_(self._switch)
+            self._toggle_daemon(True)
         self._update_header()
         self._refresh_stats_async()
 
@@ -1714,7 +1725,6 @@ class StatusBarController(NSObject):
         self._update_training_ui()
         self._update_header()
         self._refresh_stats_async()
-        self._panel_key = None
         self._animate()
         self._place_panel()
         self._panel.makeKeyAndOrderFront_(None)
@@ -1776,9 +1786,15 @@ class StatusBarController(NSObject):
         if self._running:
             self._refresh_stats_async(counts=False)
 
-    @objc.typedSelector(b"v@:@")
-    def onToggleDaemon_(self, sender):
-        self._running = sender.state() == AppKit.NSControlStateValueOn
+    @objc.python_method
+    def _toggle_camera(self, on: bool):
+        set_camera_on(on)
+        self._update_switches(animate=True)
+
+    @objc.python_method
+    def _toggle_daemon(self, on: bool):
+        self._running = on
+        self._update_switches(animate=True)
         if self._running:
             self._wake_until = time.monotonic() + cat_icon.WAKE_DURATION
         else:
