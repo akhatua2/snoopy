@@ -51,7 +51,7 @@ Works with Chrome, Arc, Safari, Firefox, Messages, WhatsApp, Slack, Discord, Mai
 <br/>
 
 <p align="center">
-  <img src="assets/readme/coming-next.png" alt="Coming next, not built yet. Replies drafted in your own texting style, a heads-up before meetings with what you owe the other person, and a memory every AI you use can draw on, from ChatGPT to Claude Code." />
+  <img src="assets/readme/build-on-it.png" alt="Build on top of it. Your whole day sits in one SQLite file and a folder of screenshots. Ideas: replies drafted in your own texting style, a heads-up before meetings with what you owe the other person, and a memory every AI you use can draw on." />
 </p>
 
 <br/>
