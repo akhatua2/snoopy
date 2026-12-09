@@ -292,3 +292,19 @@ def test_build_days_stacks_oldest_first():
     assert view.frame().size.height == h > ys[-1]
     _v, _h, only = menubar.build_days([(0, rows)], 300, 10)
     assert only == [(0, 0.0)]
+
+
+def test_short_days_sit_at_the_bottom_of_a_fixed_height():
+    import AppKit
+
+    from snoopy.menubar import _Flipped, stack_days
+
+    def day(h):
+        return AppKit.NSView.alloc().initWithFrame_(((0, 0), (300, h)))
+
+    doc = _Flipped.alloc().initWithFrame_(((0, 0), (300, 10)))
+    h, starts = stack_days(doc, [(1, day(50), 50), (0, day(100), 100)], 300, fill=290)
+    assert h == 290
+    assert starts == [(1, 136.0), (0, 190.0)]   # 290 - (50 + 4 + 100) = 136 of space above
+    h, starts = stack_days(doc, [(1, day(200), 200), (0, day(150), 150)], 300, fill=290)
+    assert h == 354 and starts[0] == (1, 0.0)   # too tall: scrolls, nothing added
