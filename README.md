@@ -70,7 +70,7 @@ Or let a coding agent do all of it. Paste this into Claude Code, Codex or Cursor
 
 ```text
 Set up Snoopy on my Mac for me. I'm not technical, so explain each step simply.
-First run: curl -fsSL https://raw.githubusercontent.com/akhatua2/snoopy/main/SETUP.md
+First run: curl -fsSL https://raw.githubusercontent.com/akhatua2/snoopy/main/docs/agent-setup.md
 Then follow those steps exactly, one at a time.
 ```
 
