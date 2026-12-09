@@ -6,10 +6,16 @@
 //   1. take the laptop's sound out of the mic (echo removal)
 //   2. turn down steady background noise
 //   3. even out the volume, raising only speech
-// and writes the result as AAC. It runs on files, not live, so it never
+// then, in a second pass, brings your speech to a normal loudness (a laptop
+// mic often hears normal talk at -40 dB, and call apps can turn the Mac's
+// input volume down) and writes the result as AAC. It runs on files, not live, so it never
 // touches the microphone and needs no permission.
 //
 //   audio_finish <raw mic> <laptop sound | -> <shift samples> <out.m4a>
+//   audio_finish mix <mic> <laptop sound> <out.m4a> <start s> <seconds>
+//       both sides mixed, a stretch at a time, for transcription
+//   audio_finish levels <file>
+//       loudness of every 100 ms in dBFS, one per line, for telling who spoke
 //
 // <shift samples> is how many samples (at 48 kHz) the laptop's sound started
 // after the mic; negative if it started first.
@@ -18,7 +24,10 @@
 
 #include <AudioToolbox/AudioToolbox.h>
 
+#include <algorithm>
 #include <cmath>
+#include <string>
+#include <unistd.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -110,15 +119,25 @@ struct Reader {
 struct Writer {
     ExtAudioFileRef file = nullptr;
 
-    void open(const char* path) {
-        AudioStreamBasicDescription aac{};
-        aac.mFormatID = kAudioFormatMPEG4AAC;
-        aac.mSampleRate = kRate;
-        aac.mChannelsPerFrame = 1;
+    // aac: the final m4a; otherwise a lossless CAF for the first pass
+    void open(const char* path, bool aac = true) {
+        AudioStreamBasicDescription fmt{};
+        fmt.mSampleRate = kRate;
+        fmt.mChannelsPerFrame = 1;
+        if (aac) {
+            fmt.mFormatID = kAudioFormatMPEG4AAC;
+        } else {
+            fmt.mFormatID = kAudioFormatLinearPCM;
+            fmt.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked;
+            fmt.mBitsPerChannel = 32;
+            fmt.mBytesPerFrame = 4;
+            fmt.mFramesPerPacket = 1;
+            fmt.mBytesPerPacket = 4;
+        }
         CFURLRef url = CFURLCreateFromFileSystemRepresentation(
             nullptr, (const UInt8*)path, (CFIndex)strlen(path), false);
-        OSStatus s = ExtAudioFileCreateWithURL(url, kAudioFileM4AType, &aac, nullptr,
-                                               kAudioFileFlags_EraseFile, &file);
+        OSStatus s = ExtAudioFileCreateWithURL(url, aac ? kAudioFileM4AType : kAudioFileCAFType,
+                                               &fmt, nullptr, kAudioFileFlags_EraseFile, &file);
         CFRelease(url);
         if (s) fail("can't create the output file", s);
         AudioStreamBasicDescription client{};
@@ -144,10 +163,76 @@ struct Writer {
         if (s) fail("write failed", s);
     }
 
-    ~Writer() { if (file) ExtAudioFileDispose(file); }  // finishes the file
+    void close() { if (file) ExtAudioFileDispose(file); file = nullptr; }  // finishes the file
+    ~Writer() { close(); }
 };
 
+static const double kTargetDb = -18;   // where loud-ish speech should sit
+static const double kMaxGainDb = 30;
+static const int kBlock = 4800;        // 100 ms
+
+// The gain that brings speech to kTargetDb: the 90th percentile of the
+// 100 ms blocks that have sound in them, so silence and the odd shout
+// don't decide it.
+static double speech_gain_db(std::vector<float>& blocks_db) {
+    std::vector<float> loud;
+    for (float b : blocks_db) if (b > -65) loud.push_back(b);
+    if (loud.size() < 10) return 0;
+    std::sort(loud.begin(), loud.end());
+    double p90 = loud[(size_t)(loud.size() * 0.9)];
+    return std::max(0.0, std::min(kMaxGainDb, kTargetDb - p90));
+}
+
+// Soft limit above -1 dBFS so raised peaks round off instead of clipping.
+static inline float limit(float v) {
+    const float k = 0.89f;
+    float a = fabsf(v);
+    if (a <= k) return v;
+    float over = (a - k) / (1 - k);
+    return copysignf(k + (1 - k) * tanhf(over), v);
+}
+
+static int mix_mode(int argc, char** argv) {
+    if (argc != 7) { fprintf(stderr, "usage: audio_finish mix <mic> <sys> <out.m4a> <start s> <seconds>\n"); return 2; }
+    Reader a, b;
+    if (!a.open(argv[2])) fail("can't read the mic file");
+    bool hasB = b.open(argv[3]);
+    size_t start = (size_t)(atof(argv[5]) * kRate), left = (size_t)(atof(argv[6]) * kRate);
+    a.skip(start);
+    if (hasB) b.skip(start);
+    Writer out;
+    out.open(argv[4]);
+    std::vector<float> x(4096), y(4096);
+    while (left > 0) {
+        size_t want = std::min(left, x.size());
+        size_t n = a.read(x.data(), want);
+        size_t m = hasB ? b.read(y.data(), want) : 0;
+        size_t got = std::max(n, m);
+        if (got == 0) break;
+        for (size_t i = 0; i < got; i++) x[i] = limit(0.8f * (x[i] + (hasB ? y[i] : 0.f)));
+        out.write(x.data(), (UInt32)got);
+        left -= got;
+    }
+    return 0;
+}
+
+static int levels_mode(int argc, char** argv) {
+    if (argc != 3) { fprintf(stderr, "usage: audio_finish levels <file>\n"); return 2; }
+    Reader r;
+    if (!r.open(argv[2])) fail("can't read the file");
+    std::vector<float> x(kBlock);
+    size_t n;
+    while ((n = r.read(x.data(), kBlock)) > 0) {
+        double e = 0;
+        for (size_t i = 0; i < n; i++) e += x[i] * x[i];
+        printf("%.1f\n", 10 * log10(std::max(e / kBlock, 1e-12)));
+    }
+    return 0;
+}
+
 int main(int argc, char** argv) {
+    if (argc > 1 && strcmp(argv[1], "mix") == 0) return mix_mode(argc, argv);
+    if (argc > 1 && strcmp(argv[1], "levels") == 0) return levels_mode(argc, argv);
     if (argc != 5) {
         fprintf(stderr, "usage: audio_finish <raw mic> <laptop sound | -> <shift samples> <out.m4a>\n");
         return 2;
@@ -176,8 +261,12 @@ int main(int argc, char** argv) {
     apm->ApplyConfig(config);
     webrtc::StreamConfig stream(kRate, 1);
 
+    std::string tmp = std::string(argv[4]) + ".pass1.caf";
     Writer out;
-    out.open(argv[4]);
+    out.open(tmp.c_str(), false);
+    std::vector<float> blocks;
+    double acc = 0;
+    long in_block = 0;
     std::vector<float> d(kFrame), x(kFrame);
     double seconds = 0;
     while (true) {
@@ -198,14 +287,40 @@ int main(int argc, char** argv) {
         float* dp = d.data();
         apm->ProcessStream(&dp, stream, stream, &dp);
         out.write(d.data(), (UInt32)real);
+        for (size_t i = 0; i < real; i++) {
+            acc += d[i] * d[i];
+            if (++in_block == kBlock) {
+                blocks.push_back(10 * log10(std::max(acc / kBlock, 1e-12)));
+                acc = 0; in_block = 0;
+            }
+        }
         seconds += real / kRate;
     }
+    out.close();
+
+    // Second pass: raise the whole track by one steady gain.
+    double gain_db = speech_gain_db(blocks);
+    float g = (float)pow(10.0, gain_db / 20);
+    {
+        Reader pass;
+        if (!pass.open(tmp.c_str())) fail("can't read the first pass");
+        Writer fin;
+        fin.open(argv[4]);
+        std::vector<float> buf(4096);
+        size_t n;
+        while ((n = pass.read(buf.data(), buf.size())) > 0) {
+            for (size_t i = 0; i < n; i++) buf[i] = limit(buf[i] * g);
+            fin.write(buf.data(), (UInt32)n);
+        }
+    }
+    unlink(tmp.c_str());
     auto stats = apm->GetStatistics();
     fprintf(stderr, "audio_finish: %.1f s, echo removal %s",
             seconds, hasSys ? "on" : "off (no laptop sound)");
     if (stats.echo_return_loss_enhancement)
         fprintf(stderr, ", removed %.1f dB", *stats.echo_return_loss_enhancement);
     if (stats.delay_ms) fprintf(stderr, ", speaker delay %d ms", *stats.delay_ms);
+    fprintf(stderr, ", raised %.1f dB", gain_db);
     fprintf(stderr, "\n");
     return 0;
 }
