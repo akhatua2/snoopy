@@ -80,6 +80,42 @@ def test_idle_frames_mostly_unchanged_so_redraws_are_rare():
     assert changes < len(keys) * 0.25
 
 
+def _frames(start, end, fps, step):
+    """(tick, key) each time the idle cat's frame changes, with the clock
+    advancing by step(tick), and how many times the clock woke."""
+    out, k, key, woke = [], start, None, 0
+    while k < end:
+        woke += 1
+        now = pose(cat_icon.IDLE, k / fps).key()
+        if now != key:
+            out.append((k, now))
+            key = now
+        k += step(k)
+    return out, woke
+
+
+def test_a_napping_clock_draws_the_same_frames_at_the_same_ticks_as_a_ticking_one():
+    fps = 12
+    ticking, ticks = _frames(0, 95 * fps, fps, lambda k: 1)
+    napping, wakes = _frames(0, 95 * fps, fps,
+                             lambda k: round(cat_icon.idle_still_for(k / fps, fps) * fps))
+    assert napping == ticking
+    assert wakes < ticks / 3   # and it wakes far less often
+
+
+def test_the_idle_cat_holds_its_frame_exactly_as_long_as_it_says():
+    fps = 12
+    for k in range(0, 30 * fps, 7):
+        still = round(cat_icon.idle_still_for(k / fps, fps) * fps)
+        key = pose(cat_icon.IDLE, k / fps).key()
+        assert all(pose(cat_icon.IDLE, (k + j) / fps).key() == key for j in range(still))
+        assert pose(cat_icon.IDLE, (k + still) / fps).key() != key
+
+
+def test_a_cat_that_doesnt_move_sleeps_a_whole_idle_cycle():
+    assert cat_icon.idle_still_for(3.0, 12, reduce_motion=True) == cat_icon.IDLE_CYCLE_S
+
+
 def test_render_draws_without_error():
     AppKit = pytest.importorskip("AppKit")
     for state in cat_icon.STATES:

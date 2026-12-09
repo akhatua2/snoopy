@@ -109,9 +109,12 @@ def _look(t: float, period: float = 5.0) -> float:
     return 0.0
 
 
+IDLE_CYCLE_S = 30.0  # the idle cat's glances come round this often
+
+
 def _idle(t: float) -> Pose:
     # Every 30 s, spend the first 5 glancing around; otherwise sit still.
-    cycle = t % 30.0
+    cycle = t % IDLE_CYCLE_S
     gaze = _look(cycle) if cycle < 5.0 else 0.0
     return Pose(blink=_blink(t), gaze_dx=gaze, ear_l_rot=_ear_twitch(t))
 
@@ -220,6 +223,22 @@ def pose(state: str, t: float, reduce_motion: bool = False,
 def is_animating(state: str, reduce_motion: bool = False) -> bool:
     """Whether frames change over time (so a redraw timer is worth running)."""
     return not reduce_motion
+
+
+def idle_still_for(t: float, fps: float, reduce_motion: bool = False) -> float:
+    """How long the idle cat, drawn at `fps`, keeps the frame it has at `t`:
+    the seconds until the first frame that looks different. A clock can sleep
+    that long and still draw exactly the frames it would have drawn.
+
+    Blinks, ear twitches and glances all come round within one idle cycle,
+    so it looks no further. A cat that doesn't move at all (reduce motion)
+    gets one whole cycle."""
+    key = pose(IDLE, t, reduce_motion).key()
+    ticks = round(IDLE_CYCLE_S * fps)
+    for k in range(1, ticks + 1):
+        if pose(IDLE, t + k / fps, reduce_motion).key() != key:
+            return k / fps
+    return ticks / fps
 
 
 # ── Rendering (AppKit) ───────────────────────────────────────────────────
