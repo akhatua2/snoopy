@@ -23,7 +23,7 @@ _DIM = (0x8E / 255, 0x8A / 255, 0x82 / 255)
 _LAMP = (0xFF / 255, 0xB7 / 255, 0x5E / 255)
 _MORE = (0x1F / 255, 0x1E / 255, 0x22 / 255)
 
-_NOTCH = (186.0, 37.0)        # fallback when the screen has no notch
+_NOTCH = (186.0, 37.0)  # fallback when the screen has no notch
 _LINE = (430.0, 70.0)
 _CARD = (560.0, 262.0)
 _SPRING = (0.22, 1.2, 0.32, 1.0)
@@ -40,10 +40,16 @@ def _font(size, weight=0.0):
 
 
 def _tabular(font):
-    d = font.fontDescriptor().fontDescriptorByAddingAttributes_({
-        AppKit.NSFontFeatureSettingsAttribute: [{
-            AppKit.NSFontFeatureTypeIdentifierKey: 6,       # number spacing
-            AppKit.NSFontFeatureSelectorIdentifierKey: 0}]})  # monospaced
+    d = font.fontDescriptor().fontDescriptorByAddingAttributes_(
+        {
+            AppKit.NSFontFeatureSettingsAttribute: [
+                {
+                    AppKit.NSFontFeatureTypeIdentifierKey: 6,  # number spacing
+                    AppKit.NSFontFeatureSelectorIdentifierKey: 0,
+                }
+            ]
+        }
+    )  # monospaced
     return AppKit.NSFont.fontWithDescriptor_size_(d, font.pointSize())
 
 
@@ -70,9 +76,16 @@ def _attr(parts, align=AppKit.NSTextAlignmentLeft):
     para = AppKit.NSMutableParagraphStyle.alloc().init()
     para.setAlignment_(align)
     for text, font, rgb in parts:
-        out.appendAttributedString_(AppKit.NSAttributedString.alloc().initWithString_attributes_(
-            text, {AppKit.NSFontAttributeName: font, AppKit.NSForegroundColorAttributeName: _c(rgb),
-                   AppKit.NSParagraphStyleAttributeName: para}))
+        out.appendAttributedString_(
+            AppKit.NSAttributedString.alloc().initWithString_attributes_(
+                text,
+                {
+                    AppKit.NSFontAttributeName: font,
+                    AppKit.NSForegroundColorAttributeName: _c(rgb),
+                    AppKit.NSParagraphStyleAttributeName: para,
+                },
+            )
+        )
     return out
 
 
@@ -98,8 +111,12 @@ def _cat(height, asleep):
 
 
 def _text_width(text, font):
-    return AppKit.NSAttributedString.alloc().initWithString_attributes_(
-        text, {AppKit.NSFontAttributeName: font}).size().width
+    return (
+        AppKit.NSAttributedString.alloc()
+        .initWithString_attributes_(text, {AppKit.NSFontAttributeName: font})
+        .size()
+        .width
+    )
 
 
 class BedtimeView(NSObject):
@@ -149,14 +166,18 @@ class BedtimeView(NSObject):
         w = AppKit.NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
             self._rect(screen, *self._notch(screen)),
             AppKit.NSWindowStyleMaskBorderless | AppKit.NSWindowStyleMaskNonactivatingPanel,
-            AppKit.NSBackingStoreBuffered, False)
+            AppKit.NSBackingStoreBuffered,
+            False,
+        )
         w.setLevel_(AppKit.NSStatusWindowLevel + 2)
         w.setOpaque_(False)
         w.setBackgroundColor_(AppKit.NSColor.clearColor())
         w.setHasShadow_(False)
-        w.setCollectionBehavior_(AppKit.NSWindowCollectionBehaviorCanJoinAllSpaces
-                                 | AppKit.NSWindowCollectionBehaviorFullScreenAuxiliary
-                                 | AppKit.NSWindowCollectionBehaviorStationary)
+        w.setCollectionBehavior_(
+            AppKit.NSWindowCollectionBehaviorCanJoinAllSpaces
+            | AppKit.NSWindowCollectionBehaviorFullScreenAuxiliary
+            | AppKit.NSWindowCollectionBehaviorStationary
+        )
         w.setHidesOnDeactivate_(False)
         root = _Flipped.alloc().initWithFrame_(((0, 0), (10, 10)))
         root.setWantsLayer_(True)
@@ -164,7 +185,9 @@ class BedtimeView(NSObject):
         root.layer().setMasksToBounds_(True)
         root.layer().setCornerRadius_(12)
         # flipped view: the layer's max-y corners are the bottom ones
-        root.layer().setMaskedCorners_(Quartz.kCALayerMinXMaxYCorner | Quartz.kCALayerMaxXMaxYCorner)
+        root.layer().setMaskedCorners_(
+            Quartz.kCALayerMinXMaxYCorner | Quartz.kCALayerMaxXMaxYCorner
+        )
         root.setAutoresizingMask_(AppKit.NSViewWidthSizable | AppKit.NSViewHeightSizable)
         w.setContentView_(root)
         return w
@@ -172,13 +195,16 @@ class BedtimeView(NSObject):
     @objc.python_method
     def _make_veil(self, screen):
         v = AppKit.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
-            screen.frame(), AppKit.NSWindowStyleMaskBorderless, AppKit.NSBackingStoreBuffered, False)
+            screen.frame(), AppKit.NSWindowStyleMaskBorderless, AppKit.NSBackingStoreBuffered, False
+        )
         v.setLevel_(AppKit.NSStatusWindowLevel + 1)
         v.setOpaque_(False)
         v.setBackgroundColor_(AppKit.NSColor.clearColor())
-        v.setCollectionBehavior_(AppKit.NSWindowCollectionBehaviorCanJoinAllSpaces
-                                 | AppKit.NSWindowCollectionBehaviorFullScreenAuxiliary
-                                 | AppKit.NSWindowCollectionBehaviorStationary)
+        v.setCollectionBehavior_(
+            AppKit.NSWindowCollectionBehaviorCanJoinAllSpaces
+            | AppKit.NSWindowCollectionBehaviorFullScreenAuxiliary
+            | AppKit.NSWindowCollectionBehaviorStationary
+        )
         blur = AppKit.NSVisualEffectView.alloc().initWithFrame_(((0, 0), screen.frame().size))
         blur.setMaterial_(AppKit.NSVisualEffectMaterialFullScreenUI)
         blur.setBlendingMode_(AppKit.NSVisualEffectBlendingModeBehindWindow)
@@ -206,14 +232,18 @@ class BedtimeView(NSObject):
         if level == bedtime.LINE:
             cat = _cat(34, asleep=False)
             cat.setFrameOrigin_((22, h - cat.frame().size.height))
-            box.addSubview_(_label(((74, h - 13 - 17 - 21), (w - 98, 21)), "Getting late",
-                                   _font(16, 0.4), _TEXT))
+            box.addSubview_(
+                _label(
+                    ((74, h - 13 - 17 - 21), (w - 98, 21)), "Getting late", _font(16, 0.4), _TEXT
+                )
+            )
             sub = _label(((74, h - 13 - 17), (w - 98, 18)), "", _font(13, 0.23), _DIM)
             self._left_labels.append((sub, _font(13, 0.23), " if you go now"))
             box.addSubview_(sub)
         elif level == bedtime.CARD:
-            box.addSubview_(_label(((34, 58), (w - 68, 38)), "Time to wrap up",
-                                   _font(30, 0.4), _TEXT))
+            box.addSubview_(
+                _label(((34, 58), (w - 68, 38)), "Time to wrap up", _font(30, 0.4), _TEXT)
+            )
             sub = _label(((34, 102), (400, 46)), "", _font(15, 0.23), _DIM)
             tail = " if you go now."
             if last_night:
@@ -236,13 +266,22 @@ class BedtimeView(NSObject):
             mid = AppKit.NSTextAlignmentCenter
             box.addSubview_(_label(((0, 66), (w, 20)), clock, _font(15, 0.23), _DIM, mid))
             top = h * 0.26
-            box.addSubview_(_label(((0, top), (w, 50)), "Time for bed", _font(40, 0.45), _TEXT, mid))
+            box.addSubview_(
+                _label(((0, top), (w, 50)), "Time for bed", _font(40, 0.45), _TEXT, mid)
+            )
             big = AppKit.NSTextField.labelWithString_("")
             big.setFrame_(((0, top + 70), (w, 170)))
             self._big = big
             box.addSubview_(big)
-            box.addSubview_(_label(((0, top + 250), (w, 24)), "of sleep left if you go now",
-                                   _font(17, 0.23), _DIM, mid))
+            box.addSubview_(
+                _label(
+                    ((0, top + 250), (w, 24)),
+                    "of sleep left if you go now",
+                    _font(17, 0.23),
+                    _DIM,
+                    mid,
+                )
+            )
             bw = 170 + 10 + 175
             self._buttons(box, (w - bw) / 2, top + 310)
             cat = _cat(220, asleep=True)
@@ -261,10 +300,14 @@ class BedtimeView(NSObject):
 
     @objc.python_method
     def _buttons(self, box, x, y):
-        box.addSubview_(_button(((x, y), (170, 46)), "Sleep the screen", _CREAM, (0, 0, 0),
-                                self, "sleepScreen:"))
-        box.addSubview_(_button(((x + 180, y), (175, 46)), "20 more minutes", _MORE, _TEXT,
-                                self, "snooze:"))
+        box.addSubview_(
+            _button(
+                ((x, y), (170, 46)), "Sleep the screen", _CREAM, (0, 0, 0), self, "sleepScreen:"
+            )
+        )
+        box.addSubview_(
+            _button(((x + 180, y), (175, 46)), "20 more minutes", _MORE, _TEXT, self, "snooze:")
+        )
 
     # ── public ──────────────────────────────────────────────────────────
 
@@ -272,14 +315,23 @@ class BedtimeView(NSObject):
     def update(self, left: int) -> None:
         """Refresh the sleep-left numbers."""
         for label, font, tail in self._left_labels:
-            label.setAttributedStringValue_(_attr([
-                (bedtime.hours_text(left), font, _LAMP), (tail, font, _DIM)]))
+            label.setAttributedStringValue_(
+                _attr([(bedtime.hours_text(left), font, _LAMP), (tail, font, _DIM)])
+            )
         if self._big is not None:
             h, m = divmod(max(0, left), 60)
             big, small = _tabular(_font(150, 0.3)), _font(63, 0.23)
-            self._big.setAttributedStringValue_(_attr([
-                (str(h), big, _LAMP), ("h ", small, _LAMP), (f"{m:02d}", big, _LAMP), ("m", small, _LAMP)],
-                AppKit.NSTextAlignmentCenter))
+            self._big.setAttributedStringValue_(
+                _attr(
+                    [
+                        (str(h), big, _LAMP),
+                        ("h ", small, _LAMP),
+                        (f"{m:02d}", big, _LAMP),
+                        ("m", small, _LAMP),
+                    ],
+                    AppKit.NSTextAlignmentCenter,
+                )
+            )
 
     @objc.python_method
     def show(self, level: int, left: int, last_night: int | None, clock: str) -> None:
@@ -305,13 +357,17 @@ class BedtimeView(NSObject):
 
         def grow(ctx):
             ctx.setDuration_(0.6 if level < bedtime.SCREEN else 0.7)
-            ctx.setTimingFunction_(Quartz.CAMediaTimingFunction.functionWithControlPoints____(*_SPRING)
-                                   if level < bedtime.SCREEN else
-                                   Quartz.CAMediaTimingFunction.functionWithName_(
-                                       Quartz.kCAMediaTimingFunctionEaseInEaseOut))
+            ctx.setTimingFunction_(
+                Quartz.CAMediaTimingFunction.functionWithControlPoints____(*_SPRING)
+                if level < bedtime.SCREEN
+                else Quartz.CAMediaTimingFunction.functionWithName_(
+                    Quartz.kCAMediaTimingFunctionEaseInEaseOut
+                )
+            )
             self._win.animator().setFrame_display_(self._rect(screen, *size), True)
             if self._veil is not None:
                 self._veil.animator().setAlphaValue_(1.0 if level >= bedtime.CARD else 0.0)
+
         self._win.contentView().layer().setCornerRadius_(radius)
         AppKit.NSAnimationContext.runAnimationGroup_completionHandler_(grow, self._reveal)
         self._level = level
@@ -323,6 +379,7 @@ class BedtimeView(NSObject):
             self._box.animator().setAlphaValue_(1.0)
             if self._cat is not None:
                 self._cat.animator().setFrameOrigin_(self._cat_at)
+
         AppKit.NSAnimationContext.runAnimationGroup_completionHandler_(fade, None)
 
     @objc.python_method
@@ -344,6 +401,7 @@ class BedtimeView(NSObject):
                 self._win.orderOut_(None)
                 if self._veil is not None:
                     self._veil.orderOut_(None)
+
         self._win.contentView().layer().setCornerRadius_(12)
         AppKit.NSAnimationContext.runAnimationGroup_completionHandler_(shrink, done)
 

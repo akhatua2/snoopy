@@ -28,11 +28,11 @@ def test_minutes_left_and_text():
 
 def test_line_shows_then_rests():
     b = Bedtime()
-    assert b.tick(0, at(0, 1), 300, False) == 0        # away from the Mac
-    assert b.tick(1, at(0, 1), 2, True) == 0           # on a call
+    assert b.tick(0, at(0, 1), 300, False) == 0  # away from the Mac
+    assert b.tick(1, at(0, 1), 2, True) == 0  # on a call
     assert b.tick(2, at(0, 1), 2, False) == LINE
     assert b.tick(2 + bedtime.LINE_S, at(0, 2), 2, False) == 0
-    assert b.tick(100, at(0, 3), 2, False) == 0        # resting
+    assert b.tick(100, at(0, 3), 2, False) == 0  # resting
     t = 2 + bedtime.LINE_S + bedtime.LINE_EVERY_S
     assert b.tick(t, at(0, 17), 2, False) == LINE
 
@@ -40,25 +40,29 @@ def test_line_shows_then_rests():
 def test_card_waits_for_a_button_and_grows():
     b = Bedtime()
     assert b.tick(0, at(0, 31), 2, False) == CARD
-    assert b.tick(500, at(0, 40), 999, False) == CARD   # stays while you're away
-    assert b.tick(600, at(1, 0), 2, False) == SCREEN    # the clock moves on
+    assert b.tick(500, at(0, 40), 999, False) == CARD  # stays while you're away
+    assert b.tick(600, at(1, 0), 2, False) == SCREEN  # the clock moves on
     b.snooze(600)
     assert b.tick(601, at(1, 1), 2, False) == 0
     assert b.tick(600 + bedtime.SNOOZE_S, at(1, 21), 2, False) == SCREEN
-    assert b.tick(1, at(1, 22), 2, True) == 0           # a call starts
+    assert b.tick(1, at(1, 22), 2, True) == 0  # a call starts
 
 
 def test_wake_and_last_night_from_ring(tmp_path):
     db = tmp_path / "x.db"
     c = sqlite3.connect(db)
     c.execute("CREATE TABLE oura_daily (day TEXT, bedtime_end TEXT, total_sleep_s INT)")
-    for d, end in (("2026-12-06", "2026-12-06T08:35:00-08:00"),
-                   ("2026-12-07", "2026-12-07T08:29:00-08:00"),
-                   ("2026-12-08", "2026-12-08T08:26:00-08:00")):
+    for d, end in (
+        ("2026-12-06", "2026-12-06T08:35:00-08:00"),
+        ("2026-12-07", "2026-12-07T08:29:00-08:00"),
+        ("2026-12-08", "2026-12-08T08:26:00-08:00"),
+    ):
         c.execute("INSERT INTO oura_daily VALUES (?, ?, 17280)", (d, end))
     c.commit()
     today = dt.date(2026, 12, 8)
     wake = bedtime.usual_wake(str(db), today)
-    assert wake == dt.datetime.fromisoformat("2026-12-07T08:29:00-08:00").astimezone().timetuple()[3:5]
+    assert (
+        wake == dt.datetime.fromisoformat("2026-12-07T08:29:00-08:00").astimezone().timetuple()[3:5]
+    )
     assert bedtime.last_night_minutes(str(db), today) == 288
     assert bedtime.usual_wake(str(tmp_path / "none.db"), today) == (8, 0)

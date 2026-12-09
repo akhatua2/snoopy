@@ -112,5 +112,6 @@ def recordings(day: str | None = None) -> list[Recording]:
 def delete(rec: Recording) -> None:
     """Remove a recording's audio and its notes."""
     t = rec.stem.with_name(rec.stem.name + "-transcript")
-    for f in (*rec.files, rec.stem.with_suffix(".json"), t.with_suffix(".json"), t.with_suffix(".txt")):
+    extra = (rec.stem.with_suffix(".json"), t.with_suffix(".json"), t.with_suffix(".txt"))
+    for f in (*rec.files, *extra):
         f.unlink(missing_ok=True)

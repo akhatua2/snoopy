@@ -19,11 +19,11 @@ import sqlite3
 import statistics
 
 LINE, CARD, SCREEN = 1, 2, 3
-LINE_S = 10            # the line stays up this long
+LINE_S = 10  # the line stays up this long
 LINE_EVERY_S = 15 * 60  # then quiet this long
 SNOOZE_S = 20 * 60
 AFTER_SLEEP_S = 10 * 60  # after "Sleep the screen", leave you alone this long
-ACTIVE_S = 60          # only while there was input this recently
+ACTIVE_S = 60  # only while there was input this recently
 WAKE_DEFAULT = (8, 0)
 
 
@@ -44,7 +44,8 @@ def usual_wake(db: str, today: dt.date) -> tuple[int, int]:
         try:
             rows = conn.execute(
                 "SELECT bedtime_end FROM oura_daily WHERE day > ? AND bedtime_end IS NOT NULL",
-                ((today - dt.timedelta(days=14)).isoformat(),)).fetchall()
+                ((today - dt.timedelta(days=14)).isoformat(),),
+            ).fetchall()
         finally:
             conn.close()
     except sqlite3.Error:
@@ -68,8 +69,9 @@ def last_night_minutes(db: str, today: dt.date) -> int | None:
     try:
         conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1)
         try:
-            r = conn.execute("SELECT total_sleep_s FROM oura_daily WHERE day = ?",
-                             (today.isoformat(),)).fetchone()
+            r = conn.execute(
+                "SELECT total_sleep_s FROM oura_daily WHERE day = ?", (today.isoformat(),)
+            ).fetchone()
         finally:
             conn.close()
     except sqlite3.Error:
@@ -100,9 +102,9 @@ class Bedtime:
     """What to show now. Call `tick` every few seconds."""
 
     def __init__(self):
-        self.showing = 0            # the level on screen, 0 for none
+        self.showing = 0  # the level on screen, 0 for none
         self._shown_at = -1e9
-        self._quiet_until = -1e9    # snoozed or just put to sleep
+        self._quiet_until = -1e9  # snoozed or just put to sleep
 
     def tick(self, t: float, now: dt.datetime, idle_s: float, busy: bool) -> int:
         """`t` is a monotonic clock. Returns the level to show (0 hides)."""
