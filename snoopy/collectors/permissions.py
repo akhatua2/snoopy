@@ -24,6 +24,8 @@ SETTINGS_URLS = {
     "Location Services": _PANE + "LocationServices",
     "Calendars": _PANE + "Calendars",
     "Reminders": _PANE + "Reminders",
+    "Microphone": _PANE + "Microphone",
+    "Camera": _PANE + "Camera",
 }
 
 _seen = threading.local()

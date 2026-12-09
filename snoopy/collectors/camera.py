@@ -75,16 +75,16 @@ def due(now: float, last: float, screen_on: bool, was_on: bool, every: float) ->
 
 
 def camera_on() -> bool:
-    """Whether the panel's camera switch is on."""
-    return not config.CAMERA_OFF.exists()
+    """Whether the panel's camera switch is on. Off until someone turns it on."""
+    return config.CAMERA_ON.exists()
 
 
 def set_camera_on(on: bool) -> None:
     if on:
-        config.CAMERA_OFF.unlink(missing_ok=True)
+        config.CAMERA_ON.parent.mkdir(parents=True, exist_ok=True)
+        config.CAMERA_ON.touch()
     else:
-        config.CAMERA_OFF.parent.mkdir(parents=True, exist_ok=True)
-        config.CAMERA_OFF.touch()
+        config.CAMERA_ON.unlink(missing_ok=True)
 
 
 class CameraCollector(BaseCollector):

@@ -14,6 +14,9 @@
 //   {"status": "none"}     no camera (lid closed on an external display)
 //   {"status": "failed"}   no frame within the time limit
 //
+//   open -g -a CameraHelper.app --args auth
+// only asks for the camera (the setup checklist's Allow), and quits.
+//
 // Build, signed with the same Apple Development identity as Snoopy.app so
 // macOS keeps the permission across rebuilds:
 //   swiftc -O camera_helper.swift -o CameraHelper.app/Contents/MacOS/camera_helper
@@ -25,6 +28,10 @@ import CoreImage
 import Foundation
 
 let args = CommandLine.arguments
+if args.count == 2, args[1] == "auth" {
+    AVCaptureDevice.requestAccess(for: .video) { _ in exit(0) }
+    RunLoop.main.run()
+}
 guard args.count >= 3 else {
     FileHandle.standardError.write("usage: camera_helper <photo.jpg> <out.json>\n".data(using: .utf8)!)
     exit(2)

@@ -83,115 +83,48 @@ def _generate_plist(label: str = _PLIST_LABEL) -> str:
     return plistlib.dumps(agent).decode()
 
 
-# ── Permissions ───────────────────────────────────────────────────────────
-
-
-def _trigger_permissions() -> None:
-    """Trigger macOS permission prompts so users see system dialogs during install."""
-    print("  Requesting macOS permissions (you may see system dialogs)...\n")
-
-    # Accessibility — reading window info requires this
-    try:
-        import Quartz
-        Quartz.CGWindowListCopyWindowInfo(
-            Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID
-        )
-        print("  [+] Accessibility: prompt triggered")
-    except Exception:
-        print("  [!] Accessibility: could not trigger — grant manually in System Settings")
-
-    # Location Services — run Snoopy's location helper once to trigger its prompt
-    import snoopy.config as config
-    try:
-        subprocess.run(["open", "-g", "-a", str(config.LOCATION_HELPER)],
-                       capture_output=True, timeout=10)
-        print("  [+] Location Services: prompt triggered")
-    except (subprocess.TimeoutExpired, OSError):
-        print("  [!] Location Services: could not trigger — grant manually in System Settings")
-
-    # Full Disk Access — attempt to read a protected file
-    safari_hist = Path.home() / "Library/Safari/History.db"
-    if safari_hist.exists():
-        try:
-            safari_hist.read_bytes()[:1]
-            print("  [+] Full Disk Access: already granted")
-        except PermissionError:
-            print("  [!] Full Disk Access: not yet granted")
-    else:
-        print("  [!] Full Disk Access: could not probe (no Safari history file)")
-
-    print()
-    print("  If you did not see permission prompts, open:")
-    print("    System Settings > Privacy & Security")
-    print("    and grant access to your terminal app.\n")
-
-
-def _check_shell_history() -> None:
-    zshrc = Path.home() / ".zshrc"
-    if zshrc.exists() and "EXTENDED_HISTORY" in zshrc.read_text():
-        print("  [+] EXTENDED_HISTORY enabled in ~/.zshrc")
-    else:
-        print("  [!] EXTENDED_HISTORY not enabled in ~/.zshrc")
-        print("      Shell history collection needs these lines in ~/.zshrc:")
-        print("        setopt EXTENDED_HISTORY")
-        print("        setopt INC_APPEND_HISTORY")
-
-
 # ── Subcommands ──────────────────────────────────────────────────────────
 
 
 def cmd_install(args: argparse.Namespace) -> None:
-    print("\n  snoopy install")
-    print("  ──────────────────\n")
+    """Build Snoopy.app, start recording and put the cat in the menu bar. The
+    permissions are asked for in the cat's setup checklist, not here, so
+    macOS shows them as Snoopy's rather than the terminal's."""
+    from snoopy import app_bundle
 
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    print(f"  [+] Data directory: {DATA_DIR}")
-
-    _check_shell_history()
     print()
-
-    _trigger_permissions()
-
-    plist_content = _generate_plist()
-    _PLIST_DST.parent.mkdir(parents=True, exist_ok=True)
-    _PLIST_DST.write_text(plist_content)
-    print(f"  [+] LaunchAgent written to {_PLIST_DST}")
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    print(f"  Data folder        {DATA_DIR}")
+    app_bundle.build()
+    print(f"  Built Snoopy.app   {app_bundle.APP_PATH}")
 
     snoopy_hook = Path(_python()).parent / "snoopy-hook"
-    claude_settings = Path.home() / ".claude" / "settings.json"
     if snoopy_hook.exists():
-        _register_claude_hooks(snoopy_hook, claude_settings)
+        if _register_claude_hooks(snoopy_hook, Path.home() / ".claude" / "settings.json"):
+            print("  Claude Code hooks added")
 
-    subprocess.run(["launchctl", "unload", str(_PLIST_DST)],
-                   capture_output=True)
-    subprocess.run(["launchctl", "load", "-w", str(_PLIST_DST)],
-                   capture_output=True)
-    print("  [+] LaunchAgent loaded")
+    for label in _AGENTS:
+        plist = _agent_plist_path(label)
+        plist.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["launchctl", "unload", str(plist)], capture_output=True)
+        plist.write_text(_generate_plist(label))
+        subprocess.run(["launchctl", "load", "-w", str(plist)], capture_output=True)
 
     time.sleep(1)
     if _is_running():
-        print("  [+] Daemon is running")
+        print("  Recording started")
+        print("  The cat is in your menu bar")
+        zshrc = Path.home() / ".zshrc"
+        if not (zshrc.exists() and "EXTENDED_HISTORY" in zshrc.read_text(errors="replace")):
+            # zsh only keeps when each command ran with this on, and Snoopy needs it.
+            print("\n  To record terminal commands too, add these two lines to ~/.zshrc"
+                  "\n    setopt EXTENDED_HISTORY\n    setopt INC_APPEND_HISTORY")
+        print("\n  Click the cat in the menu bar to finish setting up.\n")
     else:
-        print("  [!] Daemon may not have started — check: snoopy logs")
-
-    print(f"""
-  Install complete
-  ──────────────────
-
-  Database     {DB_PATH}
-  Logs         {LOG_PATH}
-  LaunchAgent  {_PLIST_DST}
-
-  Commands:
-    snoopy status      check daemon status
-    snoopy stop        stop the daemon
-    snoopy start       start the daemon
-    snoopy logs        view recent logs
-    snoopy uninstall   remove everything
-""")
+        print(f"\n  Snoopy didn't start. What went wrong is in {DATA_DIR}/snoopy.stderr.log\n")
 
 
-def _register_claude_hooks(hook_path: Path, settings_path: Path) -> None:
+def _register_claude_hooks(hook_path: Path, settings_path: Path) -> bool:
     import json
     settings_path.parent.mkdir(parents=True, exist_ok=True)
     settings = {}
@@ -199,7 +132,9 @@ def _register_claude_hooks(hook_path: Path, settings_path: Path) -> None:
         try:
             settings = json.loads(settings_path.read_text())
         except json.JSONDecodeError:
-            pass
+            # Overwriting would wipe the person's own settings; skip instead.
+            print(f"  Skipped Claude Code hooks, {settings_path} isn't plain JSON")
+            return False
 
     hooks = settings.setdefault("hooks", {})
     hook_cmd = str(hook_path)
@@ -219,21 +154,42 @@ def _register_claude_hooks(hook_path: Path, settings_path: Path) -> None:
         entries.append(entry)
 
     settings_path.write_text(json.dumps(settings, indent=2))
-    print("  [+] Claude Code hooks registered")
+    return True
+
+
+def _remove_claude_hooks(settings_path: Path) -> None:
+    import json
+
+    try:
+        settings = json.loads(settings_path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return
+    hooks = settings.get("hooks", {})
+    for event in list(hooks):
+        hooks[event] = [e for e in hooks[event] if "snoopy-hook" not in json.dumps(e)]
+        if not hooks[event]:
+            del hooks[event]
+    settings_path.write_text(json.dumps(settings, indent=2))
 
 
 def cmd_uninstall(args: argparse.Namespace) -> None:
     print("\n  snoopy uninstall")
     print("  ──────────────────\n")
 
-    if _PLIST_DST.exists():
-        subprocess.run(["launchctl", "unload", str(_PLIST_DST)], capture_output=True)
-        _PLIST_DST.unlink()
-        print("  [+] LaunchAgent removed")
-    else:
-        print("  [ ] LaunchAgent not found (already removed?)")
-
+    for label in _AGENTS:
+        plist = _agent_plist_path(label)
+        if plist.exists():
+            subprocess.run(["launchctl", "unload", str(plist)], capture_output=True)
+            plist.unlink()
+            print(f"  [+] Removed {label}")
     subprocess.run(["pkill", "-f", "snoopy.daemon"], capture_output=True)
+    subprocess.run(["pkill", "-f", "snoopy.menubar"], capture_output=True)
+    from snoopy import app_bundle
+
+    if app_bundle.APP_PATH.exists():
+        shutil.rmtree(app_bundle.APP_PATH)
+        print(f"  [+] Removed {app_bundle.APP_PATH}")
+    _remove_claude_hooks(Path.home() / ".claude" / "settings.json")
 
     if args.remove_data:
         if DATA_DIR.exists():
