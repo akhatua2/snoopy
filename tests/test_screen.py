@@ -506,3 +506,39 @@ def test_an_app_that_comes_up_without_your_input_isnt_shot(monkeypatch):
     clock["front"], clock["idle"] = mail, 0.5  # you click into Mail yourself
     poll(2)
     assert shots[-1] == "Mail"
+
+
+def _cg(wid, layer, rect, name="", pid=7, alpha=1.0):
+    x, y, w, h = rect
+    return {"kCGWindowOwnerPID": pid, "kCGWindowNumber": wid, "kCGWindowLayer": layer,
+            "kCGWindowAlpha": alpha, "kCGWindowName": name, "kCGWindowOwnerName": "Chrome",
+            "kCGWindowBounds": {"X": x, "Y": y, "Width": w, "Height": h}}
+
+
+def test_full_screen_toolbar_strips_are_not_the_front_window():
+    """Full-screen Chrome, as macOS listed it while Hulu played: the toolbar
+    strips in front matched none of Chrome's windows, so the page counted as
+    private."""
+    from snoopy.screen.privacy import BrowserWindow, pick_front
+
+    infos = [_cg(1, 26, (0, 0, 1512, 33)),
+             _cg(2, 0, (0, -73, 1512, 41)),        # parked above the screen
+             _cg(3, 0, (0, -79, 1512, 47)),
+             _cg(4, 0, (0, 33, 1512, 115)),        # the toolbar that slides down
+             _cg(5, 0, (0, 33, 1512, 949), "Hulu | Watch")]
+    win = pick_front(infos, 7, "com.google.Chrome")
+    assert win.wid == 5
+    chrome = [BrowserWindow(False, (0, 33, 1512, 949), "Hulu | Watch")]
+    assert match_private(win, chrome) is False
+    # and a full-screen incognito window is still private
+    assert match_private(win, [BrowserWindow(True, (0, 33, 1512, 949), "Hulu | Watch")]) is True
+
+
+def test_front_window_skips_other_apps_and_hidden_windows():
+    from snoopy.screen.privacy import pick_front
+
+    infos = [_cg(1, 0, (0, 30, 800, 600), pid=9),
+             _cg(2, 0, (0, 30, 800, 600), alpha=0.0),
+             _cg(3, 0, (10, 40, 800, 600), "Docs")]
+    assert pick_front(infos, 7, "com.google.Chrome").wid == 3
+    assert pick_front(infos[:2], 7, "com.google.Chrome") is None
