@@ -21,8 +21,7 @@ for the user you're talking to. Assume they're non-technical.
 ## Steps
 
 1. **Preflight.** `sw_vers -productVersion && uname -m && df -h ~ | tail -1`.
-   Require `arm64`; on Intel, stop (unsupported). Need ~3 GB free (+3 GB if
-   they later pick Local).
+   Require `arm64`; on Intel, stop (unsupported). Need ~3 GB free.
 
 2. **Command line tools** (git, linker, swiftc). `xcode-select -p`; if it
    fails, `xcode-select --install`. They must click Install → Agree in the
@@ -57,14 +56,43 @@ for the user you're talking to. Assume they're non-technical.
    2. Press **Allow** on each row. Some show a macOS pop-up (Allow/OK);
       others open System Settings, where they switch Snoopy on. A row may ask
       to reopen Snoopy; it has its own button. Skipping a row is fine.
-   3. **Summaries**, three choices:
-      - Online: best quality, ~$10/month. They paste an OpenAI or Claude API
-        key (platform.openai.com or console.anthropic.com → API keys, needs
-        credit) into the panel and press Check.
-      - Local: free, private, simpler summaries; 3 GB download after Done.
-      - Just log: no summaries. Changeable later.
-      If unsure, suggest Local (Just log if low on disk).
-   4. Press **Done**. With Local, a progress bar shows the download.
+   3. **Summaries.** Recommend Online: it writes the best summaries and
+      leaves their Mac alone. Offer two choices:
+      - Online (recommended): best quality, ~$10/month, nothing heavy runs
+        on their Mac. They paste an OpenAI or Claude API key into the panel
+        and press Check. No key yet? See "Getting a key"; offer to walk them
+        through it.
+      - Just log: free, no summaries, only what was open and when. They can
+        switch to Online later from the cat.
+      The panel also shows Local (a model running on the Mac). Don't suggest
+      it: it's for technical users who want everything on-device and accept
+      a 3 GB download, simpler summaries, and memory and battery use. Only
+      explain it if they ask or are clearly technical.
+   4. Press **Done**.
+
+## Getting a key
+
+If they pick Online and have no key, walk them through it. Open each page for
+them with `open <url>`; they sign in and click. An API key is separate from a
+ChatGPT or Claude subscription, and needs its own prepaid credit ($5–10 is
+plenty to start).
+
+- **OpenAI**
+  1. `open https://platform.openai.com/settings/organization/billing` →
+     sign in or sign up → Add payment details → add credit.
+  2. `open https://platform.openai.com/api-keys` → Create new secret key →
+     any name → Create → Copy.
+- **Claude**
+  1. `open https://console.anthropic.com/settings/billing` → sign in or
+     sign up → Buy credits.
+  2. `open https://console.anthropic.com/settings/keys` → Create Key → any
+     name → Add → Copy.
+
+The key is shown only once. Tell them to paste it straight into Snoopy's
+panel and press Check, and not to paste it into this chat. "No credit left"
+in the panel means the credit hasn't landed yet; wait a minute and Check
+again. Page layouts change: if a button isn't where you said, ask what they
+see and adapt.
 
 ## Troubleshooting
 
