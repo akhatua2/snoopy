@@ -87,6 +87,7 @@ class SlackCollector(BaseCollector):
 
     def setup(self) -> None:
         self._last_snapshot_key: str | None = None
+        self._told = False
         self._was_frontmost: bool = False
         self._last_fetch_ts: float = 0
         if not self.db.exists("SELECT 1 FROM schema_meta WHERE key = ?", (_BACKFILL_KEY,)):
@@ -175,6 +176,7 @@ class SlackCollector(BaseCollector):
         focused = _slack_is_frontmost()
 
         if not focused:
+            self._told = False
             if self._was_frontmost:
                 # Slack just lost focus — one final scrape to catch last-second activity
                 self._was_frontmost = False
@@ -195,6 +197,11 @@ class SlackCollector(BaseCollector):
 
         data = _fetch_messages()
         if not data or "error" in data:
+            # Say why once per visit, so a Slack that stops recording says why.
+            if not self._told:
+                self._told = True
+                log.warning("[slack] couldn't read Slack: %s",
+                            data.get("error") if data else "no answer from slack_helper")
             return
 
         self._emit(data)
