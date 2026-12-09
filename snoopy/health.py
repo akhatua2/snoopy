@@ -172,6 +172,16 @@ def _newest_history_ts(path: Path) -> float | None:
     return float(max(stamps)) if stamps else None
 
 
+def _last_wake(conn: sqlite3.Connection) -> float:
+    """When the Mac last woke from sleep, or 0."""
+    try:
+        row = conn.execute(
+            "SELECT MAX(timestamp) FROM system_events WHERE event_type = 'wake'").fetchone()
+    except sqlite3.OperationalError:
+        return 0.0
+    return float(row[0] or 0) if row else 0.0
+
+
 def _daemon_alive_since(conn: sqlite3.Connection, since: float) -> bool:
     row = conn.execute(
         "SELECT 1 FROM daemon_health WHERE event_type = 'heartbeat' AND timestamp > ? LIMIT 1",
@@ -250,6 +260,7 @@ def run_statuses(conn: sqlite3.Connection, now: float | None = None) -> list[Run
     except sqlite3.OperationalError:
         return []
     alive = _daemon_alive_since(conn, now - 600)
+    woke = _last_wake(conn)
     out = []
     for key, raw in rows:
         name = key[len("run:"):]
@@ -266,7 +277,8 @@ def run_statuses(conn: sqlite3.Connection, now: float | None = None) -> list[Run
         if last_err and (last_ok is None or last_err > last_ok) \
                 and (errs >= 2 or last_ok is None or now - last_ok > allowed) or flapping:
             status = "erroring"  # one failed run between good ones is a blip
-        elif alive and (last_ok is None or now - last_ok > allowed):
+        elif alive and (last_ok is None or now - max(last_ok, woke) > allowed):
+            # time asleep doesn't count: nothing runs while the Mac sleeps
             status = "not_running"
         else:
             status = "ok"

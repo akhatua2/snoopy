@@ -103,3 +103,23 @@ class TestRealChecks:
         names = {r.name for r in results}
         assert "browser (chrome)" in names
         assert all(r.status in ("ok", "stale", "no_data", "unknown") for r in results)
+
+
+def test_time_asleep_is_not_counted_as_not_running():
+    import json
+    import sqlite3
+
+    from snoopy.health import run_statuses
+
+    c = sqlite3.connect(":memory:")
+    c.execute("CREATE TABLE collector_state (collector_name TEXT, last_watermark TEXT)")
+    cols = "(id INTEGER, timestamp REAL, event_type TEXT, details TEXT)"
+    c.execute(f"CREATE TABLE daemon_health {cols}")
+    c.execute(f"CREATE TABLE system_events {cols}")
+    now = 100_000.0
+    st = {"last_ok": now - 6 * 3600, "interval": 90}
+    c.execute("INSERT INTO collector_state VALUES ('run:understand', ?)", (json.dumps(st),))
+    c.execute("INSERT INTO daemon_health VALUES (1, ?, 'heartbeat', '')", (now - 60,))
+    assert run_statuses(c, now)[0].status == "not_running"
+    c.execute("INSERT INTO system_events VALUES (1, ?, 'wake', '')", (now - 120,))
+    assert run_statuses(c, now)[0].status == "ok"
