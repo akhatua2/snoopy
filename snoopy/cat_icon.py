@@ -362,3 +362,29 @@ def render(p: Pose, *, mono: bool, height: float, tile: bool = True):
     img = AppKit.NSImage.imageWithSize_flipped_drawingHandler_(size, True, handler)
     img.setTemplate_(mono)
     return img
+
+
+def render_knob(p: Pose, diameter: float):
+    """NSImage of the cat filling a round switch knob: the cream head on ink,
+    cropped close, with cream below the edge it peeks over so the face runs
+    to the bottom of the circle."""
+    import AppKit
+
+    span = 400  # design units across the knob, centred under the head
+    scale = diameter / span
+
+    def handler(_rect):
+        AppKit.NSBezierPath.bezierPathWithOvalInRect_(((0, 0), (diameter, diameter))).addClip()
+        xf = AppKit.NSAffineTransform.transform()
+        xf.scaleBy_(scale)
+        xf.translateXBy_yBy_(span / 2 - 256, span / 2 - 286)
+        xf.concat()
+        _color(_INK).set()
+        AppKit.NSRectFill(((0, 0), (512, 512)))
+        _draw(p, mono=False, tile=False)
+        _color(_CREAM).set()
+        AppKit.NSRectFill(((0, _CLIP_BOTTOM - 2), (512, 512 - _CLIP_BOTTOM + 2)))
+        return True
+
+    return AppKit.NSImage.imageWithSize_flipped_drawingHandler_(
+        (diameter, diameter), True, handler)
