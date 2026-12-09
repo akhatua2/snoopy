@@ -1,11 +1,12 @@
 """The record pill: a small menu-bar control left of the cat.
 
-It is always there. Idle it shows flat bars and a dot in the cat's white; a
-click starts recording. Recording it shows red bars that move with the sound
-and a stop square; a click stops. Red only ever means recording. When a
+It is always there. Idle it shows flat bars and a solid button in the cat's
+white with a dark dot; a click starts recording. Recording it shows red bars
+that move with the sound and a red button with a white stop square; a click
+stops. Red only ever means recording. When a
 meeting starts and nothing is recording, the dot gently grows and shrinks
 for a few seconds (a nudge) and the cat glances at it. After
-a stop the square turns into a check for a moment, then the pill is idle
+a stop the button turns mint with a check for a moment, then the pill is idle
 again.
 
 State and geometry are plain Python so they can be tested; only `render`
@@ -150,7 +151,7 @@ def render(look: Look):
     def handler(_rect):
         label = AppKit.NSColor.labelColor()
         red = AppKit.NSColor.systemRedColor()
-        label.colorWithAlphaComponent_(0.12).setFill()
+        label.colorWithAlphaComponent_(0.18).setFill()
         AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
             ((0, y0), (w, PILL_H)), PILL_H / 2, PILL_H / 2).fill()
 
@@ -160,17 +161,23 @@ def render(look: Look):
             AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
                 ((x, mid - h / 2), (BAR_W, h)), BAR_W / 2, BAR_W / 2).fill()
 
+        # A solid button: the cat's white when idle, red while recording,
+        # mint for the moment after a stop. The mark on it is cut in the
+        # opposite tone so it reads on either menu bar.
         bx = w - PAD_R - BTN_D
-        label.colorWithAlphaComponent_(0.14).setFill()
+        white = AppKit.NSColor.whiteColor()
+        mint = AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(159 / 255, 245 / 255, 208 / 255, 1)
+        ink = AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(29 / 255, 29 / 255, 32 / 255, 1)
+        {RECORDING: red, STOPPING: mint}.get(look.state, label).setFill()
         AppKit.NSBezierPath.bezierPathWithOvalInRect_(((bx, mid - BTN_D / 2), (BTN_D, BTN_D))).fill()
         cx, cy = bx + BTN_D / 2, mid
         if look.state == RECORDING:
-            label.setFill()
+            white.setFill()
             s = STOP_SIDE
             AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
                 ((cx - s / 2, cy - s / 2), (s, s)), 1.0, 1.0).fill()
         elif look.state == STOPPING:
-            label.setStroke()
+            ink.setStroke()
             p = AppKit.NSBezierPath.bezierPath()
             p.setLineWidth_(1.6)
             p.setLineCapStyle_(AppKit.NSLineCapStyleRound)
@@ -180,7 +187,7 @@ def render(look: Look):
             p.lineToPoint_((cx + 3.4, cy + 2.4))
             p.stroke()
         else:
-            label.setFill()
+            AppKit.NSColor.textBackgroundColor().setFill()
             d = look.dot
             AppKit.NSBezierPath.bezierPathWithOvalInRect_(((cx - d / 2, cy - d / 2), (d, d))).fill()
         return True
