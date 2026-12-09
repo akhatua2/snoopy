@@ -15,6 +15,7 @@ palette, muted.
 """
 
 import functools
+import logging
 import os
 import signal
 import sqlite3
@@ -32,7 +33,7 @@ import objc
 from Foundation import NSNotificationCenter, NSObject, NSTimer
 from PyObjCTools import AppHelper
 
-from snoopy import audio, cat_icon, rec_pill
+from snoopy import audio, calls, cat_icon, rec_pill
 from snoopy.collectors import permissions
 
 # Layer colours go through NSColor.CGColor(), which PyObjC hands back as an
@@ -1402,6 +1403,10 @@ class StatusBarController(NSObject):
         # Waiting in the background, mic off, so the first click is instant.
         audio.launch()
         audio.ping()
+        # Calls record by themselves (see snoopy/calls.py).
+        self._calls = calls.CallWatch()
+        NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+            2.0, self, "callCheck:", None, True)
 
     @objc.python_method
     def _update_pill(self, now: float):
@@ -1486,8 +1491,36 @@ class StatusBarController(NSObject):
                 self._pill.recording_changed(False, now)
         else:
             self._stopped_at = now
+            self._calls.stopped_by_you()
             audio.stop()
         self._update_pill(now)
+
+    def callCheck_(self, _timer):
+        """Start recording when a call takes the mic, stop when it ends."""
+        import Quartz
+
+        from snoopy.collectors.audio import input_apps
+        now = time.monotonic()
+        try:
+            apps = input_apps()
+            windows = Quartz.CGWindowListCopyWindowInfo(
+                Quartz.kCGWindowListOptionAll | Quartz.kCGWindowListExcludeDesktopElements,
+                Quartz.kCGNullWindowID) or []
+        except Exception:  # noqa: BLE001 - a Core Audio or window list hiccup, try again
+            return
+        recording = self._pill.state == rec_pill.RECORDING
+        what = self._calls.see(now, apps, windows, recording)
+        if what:
+            logging.getLogger(__name__).info("call %s: %s recording", self._calls.call or "ended", what)
+        if what == "start":
+            if audio.start() is not None:
+                self._pill.recording_changed(True, now)
+        elif what == "stop":
+            self._stopped_at = now
+            audio.stop()
+            self._pill.recording_changed(False, now)
+        if what:
+            self._update_pill(now)
 
     @objc.typedSelector(b"v@:@")
     def audioLevel_(self, note):

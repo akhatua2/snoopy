@@ -152,6 +152,40 @@ def _find_audio_process(is_input: bool) -> str:
     return ", ".join(names)
 
 
+def input_apps() -> list[tuple[str, str]]:
+    """(name, bundle id) of every process using a microphone right now.
+    Helpers without a bundle id (Chrome's audio helper, FaceTime's
+    avconferenced) come with an empty one."""
+    if not _ca:
+        return []
+    addr = AudioObjectPropertyAddress(
+        kAudioHardwarePropertyProcessObjectList, kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain,
+    )
+    size = c_uint32(0)
+    if _ca.AudioObjectGetPropertyDataSize(
+        c_uint32(kAudioObjectSystemObject), byref(addr), c_uint32(0), None, byref(size)
+    ) != 0 or size.value == 0:
+        return []
+    ids = (c_uint32 * (size.value // sizeof(c_uint32)))()
+    if _ca.AudioObjectGetPropertyData(
+        c_uint32(kAudioObjectSystemObject), byref(addr), c_uint32(0), None, byref(size), ids,
+    ) != 0:
+        return []
+    from AppKit import NSRunningApplication
+    out = []
+    for obj in ids:
+        if not _get_u32(obj, kAudioProcessPropertyIsRunningInput):
+            continue
+        pid = _get_u32(obj, kAudioProcessPropertyPID)
+        if not pid:
+            continue
+        app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+        bundle = str(app.bundleIdentifier() or "") if app is not None else ""
+        out.append((_process_name(pid), bundle))
+    return out
+
+
 AUDIO_INTERVAL = 3  # seconds
 
 

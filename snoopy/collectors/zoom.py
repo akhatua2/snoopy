@@ -27,6 +27,23 @@ from snoopy.collectors.base import BaseCollector
 log = logging.getLogger(__name__)
 
 _ZOOM_BUNDLE = "us.zoom.xos"
+
+
+def is_meeting_window(title: str, layer: int, width: float, height: float) -> bool:
+    """A Zoom window that means a meeting is on: "Zoom Meeting", or a big
+    normal window named after the meeting's topic."""
+    return title == "Zoom Meeting" or (
+        bool(title) and title not in (
+            "Zoom Workplace", "Login", "Settings", "Zoom Client Healthcheck",
+            "Menu Window", "Reactions",
+            "Select a window or an application that you want to share",
+        )
+        and "zoom share" not in title
+        and "zoom floating" not in title
+        and layer == 0 and width > 400 and height > 300
+    )
+
+
 _SCRAPE_INTERVAL_S = 300
 
 _PARTICIPANT_SCRIPT = '''
@@ -100,20 +117,7 @@ def _get_zoom_windows() -> dict:
         if width == 0 or height == 0:
             continue
 
-        if title == "Zoom Meeting" or (
-            title and title not in (
-                "Zoom Workplace", "Login", "Settings",
-                "Zoom Client Healthcheck",
-            )
-            and "zoom share" not in title
-            and "zoom floating" not in title
-            and title != "Menu Window"
-            and title != "Reactions"
-            and title != "Select a window or an application that you want to share"
-            and w.get("kCGWindowLayer", -1) == 0
-            and width > 400
-            and height > 300
-        ):
+        if is_meeting_window(title, w.get("kCGWindowLayer", -1), width, height):
             state["in_meeting"] = True
             if title != "Zoom Meeting":
                 state["meeting_topic"] = title
