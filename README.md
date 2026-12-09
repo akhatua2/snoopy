@@ -7,53 +7,16 @@
 <p align="center"><b>A memory for your Mac.</b><br/>It keeps track of your day, so you don't have to.</p>
 
 <p align="center">
-  <img src="assets/readme/panel.png" width="480" alt="The Snoopy panel in the menu bar, showing today's timeline" />
+  <img src="assets/readme/panel.png" width="420" alt="The Snoopy panel in the menu bar, showing today's timeline" />
 </p>
 
 <p align="center">A small cat lives in your menu bar. Click it to see your day so far.</p>
 
 <br/>
 
-## Ask it anything about your days
-
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="assets/readme/promise.png" alt="Asking what you promised someone last week" /><br/>
-      <b>Remember what you promised</b><br/>
-      Get the answer, and the exact message it came from.
-    </td>
-    <td width="50%" valign="top">
-      <img src="assets/readme/update.png" alt="Asking what you got done this week" /><br/>
-      <b>Write your weekly update in seconds</b><br/>
-      From what actually happened, not what you remember.
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="assets/readme/link.png" alt="Finding an article you half remember" /><br/>
-      <b>Find the thing you half remember</b><br/>
-      That article, video or link from days ago.
-    </td>
-    <td width="50%" valign="top">
-      <img src="assets/readme/leftoff.png" alt="Asking where you left off on a project" /><br/>
-      <b>Pick up right where you left off</b><br/>
-      Even after a week away.
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="assets/readme/time.png" alt="Yesterday as a timeline with time spent per hour" /><br/>
-      <b>See where your time really went</b><br/>
-      Every dash is an hour of your day.
-    </td>
-    <td width="50%" valign="top">
-      <img src="assets/readme/record.png" alt="The record pill in the menu bar: ready, recording, saved" /><br/>
-      <b>Record any call with one click</b><br/>
-      No bot joins. Your voice and theirs are saved separately.
-    </td>
-  </tr>
-</table>
+<p align="center">
+  <img src="assets/readme/ask-anything.png" alt="Ask it anything. What you promised someone, the article you half remember, where you left off on a bug, yesterday at a glance, and one-click call recording." />
+</p>
 
 <br/>
 
@@ -84,6 +47,30 @@ Works with Chrome, Arc, Safari, Firefox, Messages, WhatsApp, Slack, Discord, Mai
 **You choose who reads your day.** Run a model on your own Mac and nothing leaves it. Or bring your own OpenAI key, and the notes and screenshots for each write-up go to OpenAI.
 
 **Passwords are left out.** Nothing copied from a password manager is saved.
+
+<br/>
+
+## Coming next
+
+These aren't built yet. They're where Snoopy is headed.
+
+<p align="center">
+  <img src="assets/readme/next-reply.png" alt="Concept: Snoopy drafts a reply in your own texting style" />
+</p>
+
+**Replies that sound like you.** Snoopy drafts an answer the way you'd write it, and checks your calendar first.
+
+<p align="center">
+  <img src="assets/readme/next-meeting.png" alt="Concept: a reminder before a meeting with what you owe the other person" />
+</p>
+
+**Walk into every meeting prepared.** Five minutes before, what you last decided and what you still owe them.
+
+<p align="center">
+  <img src="assets/readme/next-agents.png" alt="Concept: Claude Code picking up work started in Cursor and ChatGPT, using Snoopy's memory" />
+</p>
+
+**One memory for all your AI tools.** Start a fix in Cursor, ask ChatGPT about it, and Claude Code picks up where they left off.
 
 <br/>
 
