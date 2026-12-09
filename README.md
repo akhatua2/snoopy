@@ -20,6 +20,28 @@
 
 <br/>
 
+## Try it
+
+macOS only, and still early. You need a Mac with Apple silicon, Apple's command line tools (`xcode-select --install`), [uv](https://docs.astral.sh/uv/) and [Rust](https://rustup.rs). Open a new terminal after installing them.
+
+```bash
+git clone https://github.com/akhatua2/snoopy.git && cd snoopy && uv sync && uv run snoopy install
+```
+
+Then click the cat in your menu bar. It walks you through what to allow and who writes your summaries.
+
+Or let a coding agent do all of it. Paste this into Claude Code, Codex or Cursor:
+
+```text
+Set up Snoopy on my Mac for me.
+First run: curl -fsSL https://raw.githubusercontent.com/akhatua2/snoopy/main/docs/agent-setup.md
+Then follow those steps, one at a time.
+```
+
+The same works later: change the first line to "Snoopy isn't working right" or "Update Snoopy".
+
+<br/>
+
 ## It sees more than you'd think
 
 <p align="center">
@@ -53,28 +75,6 @@ Works with Chrome, Arc, Safari, Firefox, Messages, WhatsApp, Slack, Discord, Mai
 <p align="center">
   <img src="assets/readme/build-on-it.png" alt="Build on top of it. Your whole day sits in one SQLite file and a folder of screenshots. Ideas: replies drafted in your own texting style, a heads-up before meetings with what you owe the other person, and a memory every AI you use can draw on." />
 </p>
-
-<br/>
-
-## Try it
-
-macOS only, and still early. You need a Mac with Apple silicon, Apple's command line tools (`xcode-select --install`), [uv](https://docs.astral.sh/uv/) and [Rust](https://rustup.rs). Open a new terminal after installing them.
-
-```bash
-git clone https://github.com/akhatua2/snoopy.git && cd snoopy && uv sync && uv run snoopy install
-```
-
-Then click the cat in your menu bar. It walks you through what to allow and who writes your summaries.
-
-Or let a coding agent do all of it. Paste this into Claude Code, Codex or Cursor:
-
-```text
-Set up Snoopy on my Mac for me.
-First run: curl -fsSL https://raw.githubusercontent.com/akhatua2/snoopy/main/docs/agent-setup.md
-Then follow those steps, one at a time.
-```
-
-The same works later: change the first line to "Snoopy isn't working right" or "Update Snoopy".
 
 <br/>
 
