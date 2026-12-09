@@ -69,9 +69,9 @@ Then click the cat in your menu bar. It walks you through what to allow and who 
 Or let a coding agent do all of it. Paste this into Claude Code, Codex or Cursor:
 
 ```text
-Set up Snoopy on my Mac for me. I'm not technical, so explain each step simply.
+Set up Snoopy on my Mac for me.
 First run: curl -fsSL https://raw.githubusercontent.com/akhatua2/snoopy/main/docs/agent-setup.md
-Then follow those steps exactly, one at a time.
+Then follow those steps, one at a time.
 ```
 
 <br/>
