@@ -101,3 +101,22 @@ see and adapt.
   `menubar.stderr.log` (panel), `model.log` (Local download).
 - Reset: `cd ~/snoopy && uv run snoopy uninstall`, then step 6.
 - If a fix would touch system settings, don't; explain the problem to them.
+
+## Reporting a problem
+
+If a step still fails after a reasonable attempt to fix it, offer to report it
+so it gets fixed. The issue is public, so:
+
+1. Draft it with only what's needed: macOS version, chip, the step number,
+   the command, and the error lines. Add what you tried.
+2. Strip anything personal: replace `/Users/<name>` with `~`, and leave out
+   emails, names, keys, hostnames, window titles, app or site names, and
+   anything else from `~/snoopy/data/` that isn't the error itself. Never
+   attach logs whole, screenshots or the database.
+3. Show them the exact title and body. Post only after they say yes.
+4. Post it. If `gh auth status` succeeds:
+   `gh issue create -R akhatua2/snoopy --title "..." --body "..."`.
+   Otherwise open a prefilled page and let them press Submit (needs a free
+   GitHub account):
+   `open "https://github.com/akhatua2/snoopy/issues/new?title=<urlencoded>&body=<urlencoded>"`.
+5. Give them the issue link.
