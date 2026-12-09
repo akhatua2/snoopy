@@ -20,6 +20,7 @@ import os
 import subprocess
 import time
 from pathlib import Path
+from typing import Literal
 
 from snoopy.buffer import Event
 from snoopy.collectors.base import BaseCollector
@@ -33,7 +34,7 @@ _MAX_FILES = 30
 KINDS = ("commit", "merge", "pull", "rebase", "cherry-pick", "revert")
 
 
-def _git_at(d: Path) -> tuple[Path, Path, Path] | None | bool:
+def _git_at(d: Path) -> tuple[Path, Path, Path] | None | Literal[False]:
     """The repo whose work tree is ``d``; None if ``d`` has no .git; False
     if it has one that isn't a repo."""
     dot = d / ".git"

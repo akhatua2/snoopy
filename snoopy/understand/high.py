@@ -291,9 +291,11 @@ def _earlier(conn, d: str) -> str:
 
 def _clock(iso: str | None) -> str:
     """'23:52' from Oura's '2026-12-07T23:52:11-08:00'."""
+    if not iso:
+        return ""
     try:
         return dt.datetime.fromisoformat(iso).astimezone().strftime("%H:%M")
-    except (TypeError, ValueError):
+    except ValueError:
         return ""
 
 

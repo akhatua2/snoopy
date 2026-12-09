@@ -34,7 +34,7 @@ import logging
 import re
 import sqlite3
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from snoopy import config, journal
@@ -877,9 +877,9 @@ def _keep_ids(old: list[Item], new: list[Item], a: float) -> list[Item]:
                    default=(0, ""))
         if best[0]:
             taken.add(best[1])
-            out.append(Item(**{**it.__dict__, "id": best[1]}))
+            out.append(replace(it, id=best[1]))
         else:
-            out.append(Item(**{**it.__dict__, "id": f"{int(a)}:{n}"}))
+            out.append(replace(it, id=f"{int(a)}:{n}"))
             n += 1
     return out
 

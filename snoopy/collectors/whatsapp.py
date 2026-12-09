@@ -90,7 +90,7 @@ class WhatsAppCollector(BaseCollector):
             self._backfill()
         if self._store is not None and not self.db.exists(
                 "SELECT 1 FROM schema_meta WHERE key = ?", (_STORE_KEY,)):
-            self._switch_to_store()
+            self._switch_to_store(self._store)
 
     def _open_store(self) -> None:
         if not whatsapp_db.STORE.exists():
@@ -106,13 +106,13 @@ class WhatsAppCollector(BaseCollector):
         self.db.executemany("INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)",
                             [(key, str(value))])
 
-    def _switch_to_store(self) -> None:
+    def _switch_to_store(self, store: sqlite3.Connection) -> None:
         """Once: the messages read off the screen give way to the store's,
         from when Snoopy first watched WhatsApp. Low slices of the last week
         that gain a message (one sent on the phone) are read again."""
-        top = whatsapp_db.last_pk(self._store)
+        top = whatsapp_db.last_pk(store)
         first = self.db.query("SELECT MIN(timestamp) FROM whatsapp_events")[0][0] or time.time()
-        events, _ = whatsapp_db.messages(self._store, 0, first)
+        events, _ = whatsapp_db.messages(store, 0, first)
         had = set(self.db.query("SELECT chat, text FROM chat_messages WHERE app = 'whatsapp'"))
         self.db.executemany("DELETE FROM chat_messages WHERE app = ?", [("whatsapp",)])
         self.db.batch_insert("chat_messages", chats.COLUMNS,
@@ -127,13 +127,13 @@ class WhatsAppCollector(BaseCollector):
         log.info("[whatsapp] %d messages from the store replace %d read off the screen;"
                  " %d slices to read again", len(events), len(had), len(starts))
 
-    def _sync(self, now: float) -> None:
+    def _sync(self, store: sqlite3.Connection, now: float) -> None:
         """New rows in the store since the last look."""
         self._next_sync = now + _SYNC_S
         row = self.db.query("SELECT value FROM schema_meta WHERE key = ?", (_MARK_KEY,))
-        mark = int(row[0][0]) if row else whatsapp_db.last_pk(self._store)
         try:
-            events, top = whatsapp_db.messages(self._store, mark, now - _RECENT_S, seen=now)
+            mark = int(row[0][0]) if row else whatsapp_db.last_pk(store)
+            events, top = whatsapp_db.messages(store, mark, now - _RECENT_S, seen=now)
         except sqlite3.Error as e:
             log.debug("[whatsapp] store read failed: %s", e)
             self._open_store()
@@ -191,7 +191,7 @@ class WhatsAppCollector(BaseCollector):
 
     def collect(self) -> None:
         if self._store is not None and time.time() >= self._next_sync:
-            self._sync(time.time())
+            self._sync(self._store, time.time())
         focused = _whatsapp_is_frontmost()
 
         if not focused:

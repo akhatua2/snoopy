@@ -346,9 +346,9 @@ def build(raw: dict, items: list[Item], away: list[presence.Stretch],
           records: list[tuple[float, str]], aliases: dict[str, str],
           closed: dict[str, int] | None = None) -> list[Activity]:
     closed = closed or {}
-    by_id = {f"I{n}": it for n, it in enumerate(items, 1)}
-    by_id |= {f"A{n}": st for n, st in enumerate(away, 1)}
-    by_id |= {f"M{n}": r for n, r in enumerate(records, 1)}
+    item_by = {f"I{n}": it for n, it in enumerate(items, 1)}
+    away_by = {f"A{n}": st for n, st in enumerate(away, 1)}
+    record_by = {f"M{n}": r for n, r in enumerate(records, 1)}
     used: set[str] = set()
     acts: list[tuple[Activity, list[Item]]] = []
     for r in raw.get("activities", []):
@@ -362,29 +362,32 @@ def build(raw: dict, items: list[Item], away: list[presence.Stretch],
             if e in closed:
                 act.continues.append(closed[e])
                 continue
-            if e in used or e not in by_id:
+            if e in used:
+                continue
+            if e in item_by:
+                its.append(item_by[e])
+            elif e in away_by:
+                act.away.append([away_by[e].start, away_by[e].end])
+            elif e in record_by:
+                act.records.append(record_by[e][1])
+            else:
                 continue
             used.add(e)
-            x = by_id[e]
-            if e[0] == "I":
-                its.append(x)
-            elif e[0] == "A":
-                act.away.append([x.start, x.end])
-            else:
-                act.records.append(x[1])
         if its or act.away:
             acts.append((act, its))
         elif act.continues:   # names a closed one and nothing new: nothing to write
             continue
     if not acts:
         acts.append((Activity("Unsorted", "", "doing"), []))
-    stray = [(e, x) for e, x in by_id.items() if e not in used]
-    for e, x in stray:
-        if e[0] == "I":
-            acts[_home(x, acts)][1].append(x)
-        elif e[0] == "A":
-            acts.append((Activity("Away from the Mac", "", "away", place=x.place or ""), []))
-            acts[-1][0].away.append([x.start, x.end])
+    stray = [e for e in [*item_by, *away_by, *record_by] if e not in used]
+    for e in stray:
+        if e in item_by:
+            it = item_by[e]
+            acts[_home(it, acts)][1].append(it)
+        elif e in away_by:
+            st = away_by[e]
+            acts.append((Activity("Away from the Mac", "", "away", place=st.place or ""), []))
+            acts[-1][0].away.append([st.start, st.end])
     if stray:
         log.info("[mid] %d entries left out by the model, placed by time", len(stray))
     out = [_measure(a, its) for a, its in acts]

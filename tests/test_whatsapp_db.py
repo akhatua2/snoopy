@@ -3,7 +3,7 @@ import sqlite3
 import time
 
 from snoopy.buffer import EventBuffer
-from snoopy.collectors import whatsapp_db
+from snoopy.collectors import whatsapp, whatsapp_db
 from snoopy.collectors.whatsapp import WhatsAppCollector
 from snoopy.db import Database
 from snoopy.understand import slices
@@ -101,12 +101,29 @@ def test_collector_replaces_screen_copies_and_syncs(tmp_path, monkeypatch):
     # the phone message wasn't on screen: its slice is read again
     assert db.query("SELECT state FROM slices WHERE start = ?", (slot,)) == [("pending",)]
     _add(c, 3, 1, "see you", now)
-    col._sync(now + 1)
+    col._sync(col._store, now + 1)
     buf.flush()
     assert db.query("SELECT text FROM chat_messages WHERE key = 'whatsapp|s3'") == [("see you",)]
-    col._sync(now + 30)
+    col._sync(col._store, now + 30)
     buf.flush()
     assert db.query("SELECT COUNT(*) FROM chat_messages")[0][0] == 3
+    db.close()
+
+
+def test_sync_reopens_a_store_it_cant_read(tmp_path, monkeypatch):
+    _store(tmp_path / "s.sqlite")
+    monkeypatch.setattr(whatsapp_db, "STORE", tmp_path / "s.sqlite")
+    db = Database(tmp_path / "snoopy.db")
+    db.open()
+    with sqlite3.connect(tmp_path / "snoopy.db") as raw:
+        raw.executescript(slices.SCHEMA_SQL)
+    col = WhatsAppCollector(EventBuffer(db), db)
+    col.setup()
+    db.executemany("DELETE FROM schema_meta WHERE key = ?", [(whatsapp._MARK_KEY,)])
+    broken = whatsapp_db.open_store()
+    broken.close()
+    col._sync(broken, time.time())   # finding the mark on a bad store used to raise
+    assert col._store is not None and col._store is not broken
     db.close()
 
 
