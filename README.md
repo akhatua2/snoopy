@@ -1,115 +1,102 @@
 <p align="center">
-  <img src="assets/snoopy.png" alt="snoopy" />
+  <img src="assets/readme/cat.png" width="120" alt="Snoopy, a small cat" />
 </p>
 
-Snoopy is a local-first macOS daemon that continuously records your digital
-activity into a single SQLite database. Every app switch, browser visit,
-terminal command, message, and clipboard copy — logged with timestamps,
-durations, and context. The data never leaves your machine.
+<h1 align="center">Snoopy</h1>
 
-## What It Tracks
+<p align="center"><b>A memory for your Mac.</b><br/>It keeps track of your day, so you don't have to.</p>
 
-| | Source | Table | Interval |
-|---|---|---|---|
-| **Focus & Input** | | | |
-| Active window | `CGWindowList` + `NSWorkspace` | `window_events` | 2s |
-| Keyboard / mouse idle | `CGEventSource` | (in `window_events`) | |
-| App launch / quit | `ps` process diffing | `app_events` | 10s |
-| Screen lock | `IORegistry` | `system_events` | 5s |
-| **Browsing** | | | |
-| Page visits | Chrome / Arc / Brave / Edge (every profile), Safari, Firefox | `browser_events` | 30s |
-| Active tab | AppleScript (Chrome, Arc, Brave, Edge); Safari and Firefox give the window name only | (in `window_events`) | |
-| Page content | Accessibility (Chrome AX tree) | `page_content_events` | 2s |
-| **Communication** | | | |
-| iMessages | `~/Library/Messages/chat.db` | `message_events` | 15s |
-| WhatsApp chats | Accessibility (Catalyst AX tree) | `whatsapp_events` | 2s |
-| WhatsApp messages | WhatsApp's `ChatStorage.sqlite` (phone included) | `chat_messages` | 20s |
-| Slack messages | Accessibility (Electron AX tree) | `slack_events` | 2s |
-| Discord messages | Accessibility (Electron AX tree) | `chat_messages` | 10s |
-| Email metadata | Mail.app Envelope Index | `mail_events` | 60s |
-| Notifications | macOS notification center | `notification_events` | 30s |
-| Zoom meetings | Quartz + Accessibility | `zoom_events` | 5m |
-| **Development** | | | |
-| Shell commands | `~/.zsh_history` (extended) | `shell_events` | 10s |
-| Claude sessions | `~/.claude/projects/*.jsonl` | `claude_events` | 15s |
-| File changes | `FSEvents` (push-based) | `file_events` | live |
-| Git commits / pushes | each repo's reflogs | `git_events` | 30s |
-| Clipboard | `NSPasteboard` | `clipboard_events` | 2s |
-| **Environment** | | | |
-| WiFi / Battery / Audio / Network / Media / Location | various macOS APIs | respective tables | 3s–5m |
-| Apple Notes | AppleScript | `note_events` | 5m |
-| Reminders | AppleScript | `reminder_events` | 30m |
-| Calendar / Oura ring | EventKit / Oura API | `calendar_events` / `oura_daily` | 30m / 24h |
+<p align="center">
+  <img src="assets/readme/panel.png" width="480" alt="The Snoopy panel in the menu bar, showing today's timeline" />
+</p>
 
----
+<p align="center">A small cat lives in your menu bar. Click it to see your day so far.</p>
 
-## Installation
+<br/>
+
+## Ask it anything about your days
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="assets/readme/promise.png" alt="Asking what you promised someone last week" /><br/>
+      <b>Remember what you promised</b><br/>
+      Get the answer, and the exact message it came from.
+    </td>
+    <td width="50%" valign="top">
+      <img src="assets/readme/update.png" alt="Asking what you got done this week" /><br/>
+      <b>Write your weekly update in seconds</b><br/>
+      From what actually happened, not what you remember.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="assets/readme/link.png" alt="Finding an article you half remember" /><br/>
+      <b>Find the thing you half remember</b><br/>
+      That article, video or link from days ago.
+    </td>
+    <td width="50%" valign="top">
+      <img src="assets/readme/leftoff.png" alt="Asking where you left off on a project" /><br/>
+      <b>Pick up right where you left off</b><br/>
+      Even after a week away.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="assets/readme/time.png" alt="Yesterday as a timeline with time spent per hour" /><br/>
+      <b>See where your time really went</b><br/>
+      Every dash is an hour of your day.
+    </td>
+    <td width="50%" valign="top">
+      <img src="assets/readme/record.png" alt="The record pill in the menu bar: ready, recording, saved" /><br/>
+      <b>Record any call with one click</b><br/>
+      No bot joins. Your voice and theirs are saved separately.
+    </td>
+  </tr>
+</table>
+
+<br/>
+
+## It sees more than you'd think
+
+<p align="center">
+  <img src="assets/readme/low.png" alt="Snoopy's most detailed view: every five minutes, with screenshots, messages, searches and pages" />
+</p>
+
+Zoom all the way in and every five minutes of your day is there. The screenshots, the messages, what you searched, the page you read, what you copied, what you asked Claude, and when you stepped away.
+
+Works with Chrome, Arc, Safari, Firefox, Messages, WhatsApp, Slack, Discord, Mail, Calendar, Claude Code, your terminal and more.
+
+<br/>
+
+## Private by design
+
+<p align="center">
+  <img src="assets/readme/folder.png" width="560" alt="Snoopy's data folder on your Mac" />
+</p>
+
+**It all lives in one folder on your Mac.** No account, no Snoopy server. Delete the folder and it's gone.
+
+**Private windows stay private.** Incognito windows are blacked out of every screenshot, like the one above. If Snoopy isn't sure, it blacks it out anyway.
+
+**Recordings never leave your Mac.**
+
+**You choose who reads your day.** Run a model on your own Mac and nothing leaves it. Or bring your own OpenAI key, and the notes and screenshots for each write-up go to OpenAI.
+
+**Passwords are left out.** Nothing copied from a password manager is saved.
+
+<br/>
+
+## Try it
+
+macOS only, and still early.
 
 ```bash
-git clone https://github.com/akhatua2/snoopy.git && cd snoopy
-uv sync
-snoopy install
+git clone https://github.com/akhatua2/snoopy.git && cd snoopy && uv sync && uv run snoopy install
 ```
 
-### Permissions
+macOS will ask for a few permissions. Skip any you like. Snoopy records what it can and tells you what's missing.
 
-Grant in **System Settings > Privacy & Security**:
+<br/>
 
-| Permission | Why |
-|---|---|
-| Full Disk Access | Browser history, iMessage, notifications, Mail |
-| Accessibility | Which chat or document is open |
-| Screen Recording | Window titles and small screenshots |
-| Automation | The browser tab, when a window is full screen |
-| Calendar | Your meetings |
-| Location Services | Roughly where you were (via Snoopy's own helper) |
-
-If one is missing, the menu bar panel says which and links to the setting.
-
-Add to `~/.zshrc`: `setopt EXTENDED_HISTORY` and `setopt INC_APPEND_HISTORY`.
-Optional: set `OURA_PAT=your_token` in `.env`.
-
----
-
-## Usage
-
-```bash
-snoopy status                   # check daemon status
-snoopy logs                     # view recent logs
-snoopy stop                     # stop the daemon
-snoopy start                    # start the daemon
-snoopy restart                  # restart
-snoopy menubar                  # launch menu bar app
-snoopy uninstall                # remove everything
-```
-
-### Querying
-
-```bash
-# What were you doing at 3 PM?
-sqlite3 data/snoopy.db "
-  SELECT datetime(timestamp, 'unixepoch', 'localtime') as t,
-         app_name, window_title
-  FROM window_events
-  WHERE t BETWEEN '2026-02-25 15:00:00' AND '2026-02-25 15:30:00'
-  ORDER BY timestamp;
-"
-
-# Top apps today
-sqlite3 data/snoopy.db "
-  SELECT app_name, ROUND(SUM(duration_s)/3600, 1) as hours
-  FROM window_events
-  WHERE date(timestamp, 'unixepoch', 'localtime') = date('now')
-  GROUP BY app_name ORDER BY hours DESC;
-"
-```
-
----
-
-## Privacy
-
-All data stays local. No network calls except **Oura API** (opt-in) and
-**Location Services** (opt-in). The DB is a plain SQLite file — delete it
-and it's gone. Clipboard from password managers is auto-excluded. No telemetry.
-
-**MIT License**
+<p align="center"><sub>MIT License</sub></p>
