@@ -23,7 +23,7 @@ from pathlib import Path
 import AppKit
 import objc
 import WebKit
-from Foundation import NSURL, NSObject
+from Foundation import NSURL, NSObject, NSString
 
 from snoopy.app import data
 
@@ -57,6 +57,14 @@ def _icon_url(name: str) -> str | None:
     return url
 
 
+def reply_js(payload: dict):
+    """The script that hands a reply to the page, as an NSString AppKit owns.
+    A Python str passed to AppKit crosses as a proxy that kept the str alive
+    after WebKit was done with it, so every reply stayed in memory: a day with
+    its screenshots is several MB, and the menu bar grew past 900 MB."""
+    return NSString.alloc().initWithString_(f"window.__snoopyReply({json.dumps(payload)})")
+
+
 class _Bridge(NSObject):
     """Receives page requests and answers them."""
 
@@ -87,8 +95,8 @@ class _Bridge(NSObject):
         except Exception as e:  # noqa: BLE001 - report to the page, keep the app alive
             log.warning("[window] %s failed: %s", op, e)
             payload = {"id": rid, "ok": False, "error": str(e)}
-        js = f"window.__snoopyReply({json.dumps(payload)})"
-        self.performSelectorOnMainThread_withObject_waitUntilDone_("evaluate:", js, False)
+        self.performSelectorOnMainThread_withObject_waitUntilDone_(
+            "evaluate:", reply_js(payload), False)
 
     def evaluate_(self, js):
         self.web.evaluateJavaScript_completionHandler_(js, None)
