@@ -114,9 +114,11 @@ so it gets fixed. The issue is public, so:
    anything else from `~/snoopy/data/` that isn't the error itself. Never
    attach logs whole, screenshots or the database.
 3. Show them the exact title and body. Post only after they say yes.
-4. Post it. If `gh auth status` succeeds:
-   `gh issue create -R akhatua2/snoopy --title "..." --body "..."`.
-   Otherwise open a prefilled page and let them press Submit (needs a free
-   GitHub account):
-   `open "https://github.com/akhatua2/snoopy/issues/new?title=<urlencoded>&body=<urlencoded>"`.
-5. Give them the issue link.
+4. Send it the easiest way they can:
+   - `gh auth status` succeeds: `gh issue create -R akhatua2/snoopy --title "..." --body "..."`.
+   - They have a GitHub account: open a prefilled page and let them press
+     Submit: `open "https://github.com/akhatua2/snoopy/issues/new?title=<urlencoded>&body=<urlencoded>"`.
+   - No GitHub: save it to `~/Desktop/snoopy-problem.txt`, copy it with
+     `pbcopy < ~/Desktop/snoopy-problem.txt`, and tell them to paste it in a
+     message to whoever shared Snoopy with them.
+5. If an issue was opened, give them its link.
