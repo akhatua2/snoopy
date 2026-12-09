@@ -1,13 +1,38 @@
 """Tests for the Zoom meeting collector."""
 
 import json
+import os
+import sys
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+from snoopy.collectors import zoom
 from snoopy.collectors.zoom import (
     ZoomCollector,
+    _app_running,
     _get_zoom_windows,
     _scrape_participants,
 )
+
+
+@pytest.fixture(autouse=True)
+def _zoom_is_open(monkeypatch):
+    """These tests fake Zoom's windows, so Zoom counts as running."""
+    monkeypatch.setattr(zoom, "_app_running", lambda bundle_dir: True)
+
+
+def test_windows_are_not_read_while_zoom_isnt_running(monkeypatch):
+    monkeypatch.setattr(zoom, "_app_running", lambda bundle_dir: False)
+    with patch("snoopy.collectors.zoom.Quartz") as mock_q:
+        assert _get_zoom_windows() == {}
+        mock_q.CGWindowListCopyWindowInfo.assert_not_called()
+
+
+def test_a_running_app_is_found_by_where_it_runs_from():
+    here = os.path.realpath(sys.executable).encode()
+    assert _app_running(here)
+    assert not _app_running(b"/no-such-app-anywhere.app/")
 
 
 def _make_collector():

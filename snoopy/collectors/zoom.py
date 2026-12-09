@@ -12,6 +12,8 @@ Emits events on:
 - Participant list changes (joins/leaves/audio status changes)
 """
 
+import ctypes
+import ctypes.util
 import json
 import logging
 import subprocess
@@ -85,8 +87,33 @@ def _zoom_pids() -> set[int]:
     }
 
 
+_libproc = ctypes.CDLL(ctypes.util.find_library("proc"))
+_PATH_MAX = 4 * 1024  # PROC_PIDPATHINFO_MAXSIZE in <libproc.h>
+
+
+def _app_running(bundle_dir: bytes) -> bool:
+    """Whether any process runs from inside this app, from the kernel's process
+    table (about 1.5 ms). NSWorkspace's list of running apps doesn't update on a
+    thread without a run loop (see applifecycle)."""
+    count = _libproc.proc_listallpids(None, 0)
+    while True:
+        pids = (ctypes.c_int * count)()
+        filled = _libproc.proc_listallpids(pids, ctypes.sizeof(pids))
+        if filled < count:
+            break
+        count *= 2  # more processes started meanwhile; ask again with room
+    path = ctypes.create_string_buffer(_PATH_MAX)
+    return any(_libproc.proc_pidpath(pid, path, _PATH_MAX) > 0 and bundle_dir in path.value
+               for pid in pids[:filled])
+
+
 def _get_zoom_windows() -> dict:
     """Get Zoom meeting state from Quartz window list (works in background)."""
+    # The list holds every window on the Mac, menus and shadows included
+    # (1,345 on one Mac), and reading it cost 20-80 ms every 15 s. No Zoom,
+    # no meeting: skip it.
+    if not _app_running(b"/zoom.us.app/"):
+        return {}
     windows = Quartz.CGWindowListCopyWindowInfo(
         Quartz.kCGWindowListOptionAll,
         Quartz.kCGNullWindowID,
