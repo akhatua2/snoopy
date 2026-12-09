@@ -837,10 +837,13 @@ def build_day(offset: int, rows: list[TimelineRow], width: float, hour_now: int,
     return view, height
 
 
-def stack_days(doc, sections, width: float):
+def stack_days(doc, sections, width: float, fill: float = 0.0):
     """Lay day views (oldest first) down `doc`; returns (height, starts):
-    starts[i] is (day_offset, y where that day begins)."""
-    y, starts = 0.0, []
+    starts[i] is (day_offset, y where that day begins). Days shorter than
+    `fill` together sit at its bottom, so the latest rows stay just above
+    the footer and the timeline is always the same height."""
+    total = sum(h for _o, _v, h in sections) + 4 * max(0, len(sections) - 1)
+    y, starts = max(0.0, fill - total), []
     for offset, view, h in sections:
         if view.superview() is not doc:
             doc.addSubview_(view)
@@ -1156,13 +1159,15 @@ class StatusBarController(NSObject):
         self._title_btn.setFrame_(((_PAD, y + 2), (tw + 6, 26)))
         y += 34
         rw = _W - 2 * _PAD
-        # Fits its content up to a fixed height, then scrolls; with earlier
-        # days loaded above today that is nearly always the fixed height.
-        h = min(self._timeline_h, _TIMELINE_MAX) if self._timeline_h else 24  # the empty line
+        # Always the same height, whatever is loaded: short days sit at its
+        # bottom and long ones scroll. If it followed its content, an earlier
+        # day loading into an open panel would grow the contents past the
+        # window and push the header out of the top.
+        h = _TIMELINE_MAX
         self._scroll.setFrame_(((_PAD, y), (rw, h)))
         self._scroll.setHidden_(not self._timeline_h)
         self._empty.setHidden_(bool(self._timeline_h))
-        self._empty.setFrame_(((_PAD + 2, y), (rw, 16)))
+        self._empty.setFrame_(((_PAD + 2, y + h - 16), (rw, 16)))
         y += h + 8
         self._sep.setFrame_(((_PAD, y), (rw, 1)))
         # Their text (8 pt in) lines up with "Today"; the hover pill overhangs.
@@ -1213,7 +1218,7 @@ class StatusBarController(NSObject):
             changed = True
         if changed or self._scroll.documentView() is not doc:
             sections = [(off, self._sections[off][0], self._sections[off][1]) for off, _ in days]
-            h, self._day_starts = stack_days(doc, sections, width)
+            h, self._day_starts = stack_days(doc, sections, width, _TIMELINE_MAX)
             if self._scroll.documentView() is not doc:
                 self._scroll.setDocumentView_(doc)
             self._timeline_h = h if rows or len(days) > 1 else 0.0
