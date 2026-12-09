@@ -50,27 +50,9 @@ Works with Chrome, Arc, Safari, Firefox, Messages, WhatsApp, Slack, Discord, Mai
 
 <br/>
 
-## Coming next
-
-These aren't built yet. They're where Snoopy is headed.
-
 <p align="center">
-  <img src="assets/readme/next-reply.png" alt="Concept: Snoopy drafts a reply in your own texting style" />
+  <img src="assets/readme/coming-next.png" alt="Coming next, not built yet. Replies drafted in your own texting style, a heads-up before meetings with what you owe the other person, and a memory every AI you use can draw on, from ChatGPT to Claude Code." />
 </p>
-
-**Replies that sound like you.** Snoopy drafts an answer the way you'd write it, and checks your calendar first.
-
-<p align="center">
-  <img src="assets/readme/next-meeting.png" alt="Concept: a reminder before a meeting with what you owe the other person" />
-</p>
-
-**Walk into every meeting prepared.** Five minutes before, what you last decided and what you still owe them.
-
-<p align="center">
-  <img src="assets/readme/next-agents.png" alt="Concept: Claude Code picking up work started in Cursor and ChatGPT, using Snoopy's memory" />
-</p>
-
-**One memory for all your AI tools.** Start a fix in Cursor, ask ChatGPT about it, and Claude Code picks up where they left off.
 
 <br/>
 
