@@ -42,13 +42,13 @@ def test_bars_follow_levels_and_start_flat():
     p.click(0.0)
     assert set(p.look(0.0).bars) == {rec_pill.BAR_MIN}
     p.push_level(1.0)
-    bars = p.look(0.1).bars
+    bars = p.look(1.0).bars  # after the start animation
     assert len(bars) == rec_pill.BARS
     assert bars[2] == rec_pill.BAR_MAX            # the newest sound is the middle
     assert bars[0] == bars[4] == rec_pill.BAR_MIN  # nothing before it yet
     for _ in range(12):
         p.push_level(0.0)                          # quiet again: falls back, smoothly
-    assert p.look(0.2).bars[2] < rec_pill.BAR_MIN + 0.5
+    assert p.look(1.1).bars[2] < rec_pill.BAR_MIN + 0.5
     p.push_level(0.4)
     assert p.levels[-1] == 0.4                     # a new sound shows at once
 
@@ -69,10 +69,61 @@ def test_pill_fits_beside_the_cat():
 def test_render_makes_an_image_for_every_state():
     p = RecPill()
     looks = [p.look(0.0)]
-    p.nudge(0.0); looks.append(p.look(0.3))
-    p.click(1.0); p.push_level(0.7); looks.append(p.look(1.1))
-    p.click(2.0); looks.append(p.look(2.1))
+    p.nudge(0.0)
+    looks.append(p.look(0.3))
+    p.click(1.0)
+    p.push_level(0.7)
+    looks.append(p.look(1.1))
+    p.click(2.0)
+    looks += [p.look(2.1), p.look(3.0)]
+    p.recording_changed(True, 5.0)
+    looks.append(p.look(5.4))
     for look in looks:
         img = rec_pill.render(look)
         assert img.size().height == rec_pill.IMAGE_H
         assert img.TIFFRepresentation() is not None
+
+
+def test_your_click_pops_and_wakes_the_dots_from_the_knob_outward():
+    p = RecPill()
+    p.click(0.0)
+    assert p.look(0.02).scale < 0.9               # the knob starts small and pops
+    early = p.look(0.1)
+    assert early.red[4] > early.red[0]            # the dot by the knob turns first
+    assert p.moving(0.1) and not p.moving(rec_pill.POP_S)
+    later = p.look(1.0)
+    assert later.red == (1.0,) * rec_pill.BARS and later.knob_red == 1.0
+
+
+def test_a_call_fills_the_knob_and_goes_round_once():
+    p = RecPill()
+    p.recording_changed(True, 0.0)
+    half = p.look(rec_pill.FILL_S / 2)
+    assert 0 < half.fill < 1 and 0 < half.ring < 1
+    assert set(half.bars) == {rec_pill.BAR_MIN}   # bars wait for the fill
+    done = p.look(rec_pill.FILL_S + 0.5)
+    assert done.fill == -1 and done.ring == -1 and done.knob_red == 1.0
+
+
+def test_the_knob_swells_when_it_hears_you():
+    p = RecPill()
+    p.click(0.0)
+    quiet = p.look(2.0).scale
+    for _ in range(10):
+        p.push_level(1.0)
+    loud = p.look(2.0)
+    assert loud.scale > quiet and loud.halo > 0.5
+    assert loud.scale <= 1 + rec_pill.SWELL
+
+
+def test_stop_sinks_the_bars_draws_the_check_then_fades():
+    p = RecPill()
+    p.click(0.0)
+    for _ in range(5):
+        p.push_level(1.0)
+    p.click(3.0)
+    a, b = p.look(3.05), p.look(3.5)
+    assert a.mark == b.mark == "check" and a.check < b.check == 1.0
+    assert max(b.bars) == rec_pill.BAR_MIN        # sunk back to dots
+    end = p.look(3.0 + rec_pill.CHECK_S + rec_pill.FADE_S - 0.01)
+    assert end.mark == "dot" and end.knob_mint < 0.1

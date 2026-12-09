@@ -1426,12 +1426,25 @@ class StatusBarController(NSObject):
                 self._floater.contentView().subviews()[0].setImage_(image)
             self._pill_item.button().setToolTip_(
                 "Stop" if pill.state == rec_pill.RECORDING else "Record")
+        # Starts and stops move faster than the 12 fps clock can show, so
+        # they get their own 60 fps timer that stops when the change is done.
+        if pill.moving(now) and getattr(self, "_pill_fast", None) is None:
+            every = NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_
+            self._pill_fast = every(1.0 / 60, self, "pillFrame:", None, True)
         want_floater = pill.state == rec_pill.NUDGE and self._menu_bar_hidden()
         if want_floater and self._floater is None:
             self._show_floater(rec_pill.render(look))
         elif not want_floater and self._floater is not None:
             self._floater.orderOut_(None)
             self._floater = None
+
+    def pillFrame_(self, timer):
+        now = time.monotonic()
+        moving = self._pill.moving(now)
+        self._update_pill(now)
+        if not moving:
+            timer.invalidate()
+            self._pill_fast = None
 
     @objc.python_method
     def _menu_bar_hidden(self) -> bool:
