@@ -105,8 +105,9 @@ see and adapt.
 ## Reporting a problem
 
 If a step still fails after a reasonable attempt to fix it, offer to report it
-so it gets fixed. If you found the cause, include the fix you'd propose:
-accepted fixes are rewarded (see CONTRIBUTING.md), so tell them, and ask if
+so it gets fixed. If you found the cause, include the fix you'd propose, following
+CONTRIBUTING.md:
+accepted fixes are rewarded, so tell them, and ask if
 they want their name credited. Never ask for payment details.
 
 If the problem exposes private data, don't post it anywhere public; use the
