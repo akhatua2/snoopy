@@ -34,8 +34,15 @@ from snoopy.collectors.zoom import is_meeting_window
 START_S = 5.0
 END_S = 30.0
 
-_BROWSERS = ("com.google.Chrome", "com.apple.Safari", "com.apple.WebKit", "company.thebrowser.",
-             "com.microsoft.edgemac", "org.mozilla.firefox", "com.brave.Browser")
+_BROWSERS = (
+    "com.google.Chrome",
+    "com.apple.Safari",
+    "com.apple.WebKit",
+    "company.thebrowser.",
+    "com.microsoft.edgemac",
+    "org.mozilla.firefox",
+    "com.brave.Browser",
+)
 _BROWSER_NAMES = ("Google Chrome", "Safari", "Arc", "Microsoft Edge", "Firefox", "Brave Browser")
 _MEET = re.compile(r"^Meet [-–] \S")
 _WHATSAPP_CALL = re.compile(r" - WhatsApp (voice|video) call$")
@@ -72,6 +79,7 @@ def on_mic(kind: str, apps: list[tuple[str, str]]) -> bool:
 def window_open(kind: str, windows: list[dict]) -> bool:
     """Whether this kind of call shows its call window (CGWindowList info,
     which includes windows in the background or minimized)."""
+
     def owned(owners):
         return [w for w in windows if _clean(w.get("kCGWindowOwnerName", "")) in owners]
 
@@ -80,15 +88,19 @@ def window_open(kind: str, windows: list[dict]) -> bool:
             title = w.get("kCGWindowName", "") or ""
             b = w.get("kCGWindowBounds") or {}
             if "zoom share toolbar" in title or is_meeting_window(
-                    title, w.get("kCGWindowLayer", -1), b.get("Width", 0), b.get("Height", 0)):
+                title, w.get("kCGWindowLayer", -1), b.get("Width", 0), b.get("Height", 0)
+            ):
                 return True
         return False
     if kind == "WhatsApp":
-        return any(_WHATSAPP_CALL.search(_clean(w.get("kCGWindowName", "") or ""))
-                   for w in owned({"WhatsApp"}))
+        return any(
+            _WHATSAPP_CALL.search(_clean(w.get("kCGWindowName", "") or ""))
+            for w in owned({"WhatsApp"})
+        )
     if kind == "Meet":
-        return any(_MEET.match(w.get("kCGWindowName", "") or "")
-                   for w in owned(set(_BROWSER_NAMES)))
+        return any(
+            _MEET.match(w.get("kCGWindowName", "") or "") for w in owned(set(_BROWSER_NAMES))
+        )
     return False
 
 
@@ -106,14 +118,15 @@ class CallWatch:
 
     def __init__(self):
         self.call: str | None = None  # the kind of call on the mic
-        self._real = False            # its call window has shown up (or FaceTime)
-        self._since = 0.0             # when it took the mic
-        self._last = -1e9             # last time it was on
-        self._tied = False            # the recording going now spans this call
-        self._skip = False            # you stopped it during this call
+        self._real = False  # its call window has shown up (or FaceTime)
+        self._since = 0.0  # when it took the mic
+        self._last = -1e9  # last time it was on
+        self._tied = False  # the recording going now spans this call
+        self._skip = False  # you stopped it during this call
 
-    def see(self, t: float, apps: list[tuple[str, str]], windows: list[dict],
-            recording: bool) -> str | None:
+    def see(
+        self, t: float, apps: list[tuple[str, str]], windows: list[dict], recording: bool
+    ) -> str | None:
         if self.call is None:
             self.call = next((k for k in KINDS if on_mic(k, apps)), None)
             self._since, self._real = t, False
@@ -132,14 +145,13 @@ class CallWatch:
             self._tied = False
         if not alive:
             if t - self._last < END_S and self._real:
-                return None           # a dropped connection may come back
+                return None  # a dropped connection may come back
             stop = self._real and recording and self._tied
             self.__init__()
             return "stop" if stop else None
         if self._real and recording:
             self._tied = True
-        if (self._real and not recording and not self._skip
-                and t - self._since >= START_S):
+        if self._real and not recording and not self._skip and t - self._since >= START_S:
             self._tied = True
             return "start"
         return None

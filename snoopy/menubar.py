@@ -1511,7 +1511,8 @@ class StatusBarController(NSObject):
         recording = self._pill.state == rec_pill.RECORDING
         what = self._calls.see(now, apps, windows, recording)
         if what:
-            logging.getLogger(__name__).info("call %s: %s recording", self._calls.call or "ended", what)
+            logging.getLogger(__name__).info(
+                "call %s: %s recording", self._calls.call or "ended", what)
         if what == "start":
             if audio.start() is not None:
                 self._pill.recording_changed(True, now)

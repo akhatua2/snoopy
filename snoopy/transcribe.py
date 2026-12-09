@@ -27,19 +27,19 @@ import uuid
 from pathlib import Path
 
 from snoopy import audio, config
-from snoopy.understand import pages
 from snoopy.collectors.base import BaseCollector
+from snoopy.understand import pages
 
 log = logging.getLogger(__name__)
 
 FINISH = Path(__file__).resolve().parent.parent / "helpers" / "audio_finish"
 URL = "https://api.openai.com/v1/audio/transcriptions"
 MODEL = "gpt-4o-transcribe-diarize"
-CHUNK_S = 600          # the model takes up to about 25 minutes; stay well under
-BLOCK_S = 0.1          # `audio_finish levels` gives one value per 100 ms
-QUIET_DB = -52         # a side quieter than this wasn't talking
-CLEAR_DB = 8           # one side this much louder decides a line on its own
-MIN_LINES = 3          # a call voice needs this many lines to get its own letter
+CHUNK_S = 600  # the model takes up to about 25 minutes; stay well under
+BLOCK_S = 0.1  # `audio_finish levels` gives one value per 100 ms
+QUIET_DB = -52  # a side quieter than this wasn't talking
+CLEAR_DB = 8  # one side this much louder decides a line on its own
+MIN_LINES = 3  # a call voice needs this many lines to get its own letter
 LANGUAGE = os.environ.get("SNOOPY_TRANSCRIBE_LANGUAGE", "en")  # "" lets the model guess
 
 
@@ -49,14 +49,15 @@ def transcript_path(stem: Path) -> Path:
 
 def levels(path: Path) -> list[float]:
     """Loudness of every 100 ms of a file, in dBFS."""
-    r = subprocess.run([str(FINISH), "levels", str(path)], capture_output=True,
-                       text=True, timeout=600, check=True)
+    r = subprocess.run(
+        [str(FINISH), "levels", str(path)], capture_output=True, text=True, timeout=600, check=True
+    )
     return [float(v) for v in r.stdout.split()]
 
 
 def _loud(lv: list[float], a: float, b: float) -> float:
     """The loudest 100 ms between a and b seconds (a short word counts)."""
-    seg = lv[int(a / BLOCK_S):max(int(a / BLOCK_S) + 1, int(b / BLOCK_S))]
+    seg = lv[int(a / BLOCK_S) : max(int(a / BLOCK_S) + 1, int(b / BLOCK_S))]
     return max(seg) if seg else -120.0
 
 
@@ -85,9 +86,15 @@ def credit(segments: list[dict], mic: list[float], sys: list[float]) -> list[dic
         if mine is None:
             yes, no = votes[s.get("speaker", "?")]
             mine = yes > no if yes != no else d > 0
-        out.append({"start": round(s["start"], 2), "end": round(s["end"], 2),
-                    "who": "You" if mine else "Call", "voice": s.get("speaker", ""),
-                    "text": s["text"].strip()})
+        out.append(
+            {
+                "start": round(s["start"], 2),
+                "end": round(s["end"], 2),
+                "who": "You" if mine else "Call",
+                "voice": s.get("speaker", ""),
+                "text": s["text"].strip(),
+            }
+        )
     # letters only when at least two voices each said a few lines on the
     # call side: the model often splits one person into two
     count: dict[str, int] = {}
@@ -129,13 +136,17 @@ def people_on_call(conn: sqlite3.Connection, start: float, end: float) -> list[s
             out.append(n)
 
     for url, content in conn.execute(
-            "SELECT url, content FROM page_content_events WHERE timestamp BETWEEN ? AND ?"
-            " AND url LIKE '%meet.google.com/%'", (a, b)):
+        "SELECT url, content FROM page_content_events WHERE timestamp BETWEEN ? AND ?"
+        " AND url LIKE '%meet.google.com/%'",
+        (a, b),
+    ):
         for n in pages.meet_people(url, pages.items_of(content), set(config.USER_NAMES)) or []:
             add(n)
     for (raw,) in conn.execute(
-            "SELECT participants FROM zoom_events WHERE timestamp BETWEEN ? AND ?"
-            " AND participants LIKE '[%'", (a, b)):
+        "SELECT participants FROM zoom_events WHERE timestamp BETWEEN ? AND ?"
+        " AND participants LIKE '[%'",
+        (a, b),
+    ):
         try:
             for p in json.loads(raw):
                 if isinstance(p, dict) and p.get("name") not in _ZOOM_JUNK:
@@ -143,8 +154,10 @@ def people_on_call(conn: sqlite3.Connection, start: float, end: float) -> list[s
         except (ValueError, TypeError, KeyError):
             pass
     for (title,) in conn.execute(
-            "SELECT DISTINCT window_title FROM window_events WHERE timestamp BETWEEN ? AND ?"
-            " AND window_title LIKE '%WhatsApp % call'", (a, b)):
+        "SELECT DISTINCT window_title FROM window_events WHERE timestamp BETWEEN ? AND ?"
+        " AND window_title LIKE '%WhatsApp % call'",
+        (a, b),
+    ):
         m = _WA_CALL.match((title or "").replace("\u200e", ""))
         if m:
             add(m.group(1))
@@ -177,7 +190,12 @@ def merge(lines: list[dict]) -> list[dict]:
 def as_text(lines: list[dict], people: list[str] | None = None) -> str:
     def clock(t):
         t = int(t)
-        return f"{t // 3600}:{t % 3600 // 60:02d}:{t % 60:02d}" if t >= 3600 else f"{t // 60}:{t % 60:02d}"
+        return (
+            f"{t // 3600}:{t % 3600 // 60:02d}:{t % 60:02d}"
+            if t >= 3600
+            else f"{t // 60}:{t % 60:02d}"
+        )
+
     head = f"With {', '.join(people)}\n\n" if people and len(people) > 1 else ""
     return head + "\n".join(f"{clock(x['start'])}  {x['who']}  {x['text']}" for x in lines) + "\n"
 
@@ -187,12 +205,26 @@ def _ask(path: Path, key: str) -> list[dict]:
     fields = [("model", MODEL), ("response_format", "diarized_json"), ("chunking_strategy", "auto")]
     if LANGUAGE:  # left to itself the model sometimes drifts into another language
         fields.append(("language", LANGUAGE))
-    body = b"".join(f'--{bnd}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
-                    for k, v in fields)
-    body += (f'--{bnd}\r\nContent-Disposition: form-data; name="file"; filename="a.m4a"\r\n'
-             f'Content-Type: audio/mp4\r\n\r\n').encode() + path.read_bytes() + f"\r\n--{bnd}--\r\n".encode()
-    req = urllib.request.Request(URL, data=body, headers={
-        "Authorization": f"Bearer {key}", "Content-Type": f"multipart/form-data; boundary={bnd}"})
+    body = b"".join(
+        f'--{bnd}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+        for k, v in fields
+    )
+    body += (
+        (
+            f'--{bnd}\r\nContent-Disposition: form-data; name="file"; filename="a.m4a"\r\n'
+            f"Content-Type: audio/mp4\r\n\r\n"
+        ).encode()
+        + path.read_bytes()
+        + f"\r\n--{bnd}--\r\n".encode()
+    )
+    req = urllib.request.Request(
+        URL,
+        data=body,
+        headers={
+            "Authorization": f"Bearer {key}",
+            "Content-Type": f"multipart/form-data; boundary={bnd}",
+        },
+    )
     for attempt in range(3):
         try:
             with urllib.request.urlopen(req, timeout=300) as r:
@@ -222,9 +254,20 @@ def transcribe(rec: audio.Recording, key: str) -> list[dict]:
         piece = Path(tmp) / "piece.m4a"
         at = 0.0
         while at < total:
-            subprocess.run([str(FINISH), "mix", str(mic), str(sys) if has_sys else "-",
-                            str(piece), str(at), str(CHUNK_S)], check=True, timeout=600,
-                           capture_output=True)
+            subprocess.run(
+                [
+                    str(FINISH),
+                    "mix",
+                    str(mic),
+                    str(sys) if has_sys else "-",
+                    str(piece),
+                    str(at),
+                    str(CHUNK_S),
+                ],
+                check=True,
+                timeout=600,
+                capture_output=True,
+            )
             segs = _ask(piece, key)
             for s in segs:
                 s["start"] += at
@@ -240,8 +283,11 @@ def transcribe(rec: audio.Recording, key: str) -> list[dict]:
         people = []
     lines = merge(name_lines(lines, people))
     out = transcript_path(rec.stem)
-    out.write_text(json.dumps({"model": MODEL, "made": time.time(), "people": people,
-                               "lines": lines}, indent=1))
+    out.write_text(
+        json.dumps(
+            {"model": MODEL, "made": time.time(), "people": people, "lines": lines}, indent=1
+        )
+    )
     out.with_suffix(".txt").write_text(as_text(lines, people))
     return lines
 

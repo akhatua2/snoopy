@@ -20,13 +20,13 @@ from snoopy.collectors.audio import AudioCollector
 from snoopy.collectors.battery import BatteryCollector
 from snoopy.collectors.browser import BrowserCollector
 from snoopy.collectors.calendar import CalendarCollector
+from snoopy.collectors.camera import CameraCollector
 from snoopy.collectors.claude import ClaudeCollector
 from snoopy.collectors.clipboard import ClipboardCollector
 from snoopy.collectors.discord import DiscordCollector
 from snoopy.collectors.dock import DockCollector
 from snoopy.collectors.filesystem import FilesystemCollector
 from snoopy.collectors.git import GitCollector
-from snoopy.collectors.camera import CameraCollector
 from snoopy.collectors.location import LocationCollector
 from snoopy.collectors.mail import MailCollector
 from snoopy.collectors.messages import MessagesCollector
