@@ -55,6 +55,7 @@ from snoopy.config import (
 )
 from snoopy.db import Database
 from snoopy.health import run_checks
+from snoopy.transcribe import TranscribeCollector
 from snoopy.understand.worker import UnderstandCollector
 
 log = logging.getLogger("snoopy")
@@ -77,6 +78,7 @@ ALL_COLLECTORS = [
     BatteryCollector,
     CalendarCollector,
     OuraCollector,
+    TranscribeCollector,
     MailCollector,
     NotesCollector,
     RemindersCollector,
