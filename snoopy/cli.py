@@ -348,6 +348,14 @@ def cmd_health(args: argparse.Namespace) -> None:
             else "no successful cycle recently"
         print(f"  ✗  {s.name:<20} {s.status:<12} {detail[:110]}")
 
+    measured = sorted((s for s in statuses if s.cpu_share is not None),
+                      key=lambda s: -(s.cpu_share or 0))
+    if measured:
+        print("\n  collector CPU since the recorder started (share of one core)")
+        for s in measured:
+            print(f"     {s.name:<20} {100 * (s.cpu_share or 0):5.2f}%   {s.runs} runs, "
+                  f"{1000 * s.cpu_s / max(s.runs, 1):.1f} ms each")
+
     print("\n  helpers")
     if helpers:
         for h in helpers:

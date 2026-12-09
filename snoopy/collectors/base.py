@@ -87,15 +87,19 @@ class BaseCollector(abc.ABC):
     RUN_STATUS_PREFIX = "run:"
     _RUN_STATUS_PERSIST_S = 300
 
-    def _record_run(self, ok: bool, error: str = "") -> None:
+    def _record_run(self, ok: bool, error: str = "", cpu_s: float = 0.0) -> None:
         now = time.time()
         st: dict[str, Any] | None = getattr(self, "_run_status", None)
         if st is None:
             st = self._run_status = {
                 "last_ok": None, "last_error": None, "error": "",
                 "errors_since_ok": 0, "recent_errors": 0, "_saved": 0.0, "_saved_ok": None,
-                "_recent": [],
+                "_recent": [], "cpu_s": 0.0, "runs": 0,
             }
+        # This collector's own CPU time across its runs, so a change to it can
+        # be measured on its own instead of only as the whole recorder's.
+        st["cpu_s"] += cpu_s
+        st["runs"] += 1
         if ok:
             st["last_ok"] = now
             st["errors_since_ok"] = 0
@@ -114,6 +118,7 @@ class BaseCollector(abc.ABC):
             st["_saved"], st["_saved_ok"] = now, ok
             public = {k: v for k, v in st.items() if not k.startswith("_")}
             public["interval"] = self.interval
+            public["cpu_wall_s"] = now - getattr(self, "_started", now)
             try:
                 self.db.set_watermark(
                     self.RUN_STATUS_PREFIX + self.name, json.dumps(public), now
@@ -137,20 +142,19 @@ class BaseCollector(abc.ABC):
 
     # ── internal ────────────────────────────────────────────────────────
     def _run_loop(self) -> None:
+        self._started = time.time()
         while not self._stop_event.is_set():
             self._cycle_error: str | None = None
             permissions.take()
+            cpu0 = time.thread_time()
             try:
                 self.collect()
                 # Read back via a method: collect() may have set it.
                 error = self._take_cycle_error()
-                if error:
-                    self._record_run(False, error)
-                else:
-                    self._record_run(True)
             except Exception as e:
                 log.exception("[%s] collection error", self.name)
-                self._record_run(False, f"{type(e).__name__}: {e}")
+                error = f"{type(e).__name__}: {e}"
+            self._record_run(not error, error or "", cpu_s=time.thread_time() - cpu0)
             # Wait by the wall clock in short steps: a plain wait doesn't count
             # time the Mac slept, so a 30-minute collector would sit idle for
             # up to half an hour after waking.
