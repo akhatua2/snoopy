@@ -351,7 +351,8 @@ def cmd_health(args: argparse.Namespace) -> None:
     measured = sorted((s for s in statuses if s.cpu_share is not None),
                       key=lambda s: -(s.cpu_share or 0))
     if measured:
-        print("\n  collector CPU since the recorder started (share of one core)")
+        print("\n  collector CPU since the recorder started (share of one core,"
+              " saved every 5 minutes)")
         for s in measured:
             print(f"     {s.name:<20} {100 * (s.cpu_share or 0):5.2f}%   {s.runs} runs, "
                   f"{1000 * s.cpu_s / max(s.runs, 1):.1f} ms each")

@@ -118,7 +118,10 @@ class BaseCollector(abc.ABC):
             st["_saved"], st["_saved_ok"] = now, ok
             public = {k: v for k, v in st.items() if not k.startswith("_")}
             public["interval"] = self.interval
-            public["cpu_wall_s"] = now - getattr(self, "_started", now)
+            # When it started, so the share of a core is over the time since then,
+            # not just up to this save: a collector that runs every 30 min looked
+            # busy for its whole first half hour.
+            public["cpu_since"] = getattr(self, "_started", now)
             try:
                 self.db.set_watermark(
                     self.RUN_STATUS_PREFIX + self.name, json.dumps(public), now

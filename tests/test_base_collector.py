@@ -104,4 +104,4 @@ def test_each_collector_records_its_own_cpu_time(buf, db):
     st = json.loads(db.get_watermark("run:busy"))
     assert st["runs"] >= 1
     assert st["cpu_s"] >= 0.01 * st["runs"]
-    assert st["cpu_wall_s"] >= 0
+    assert st["cpu_since"] <= time.time()
