@@ -79,3 +79,29 @@ class TestBaseCollector:
         """BaseCollector is abstract and cannot be instantiated directly."""
         with pytest.raises(TypeError):
             BaseCollector(buf, db)
+
+
+class BusyCollector(BaseCollector):
+    """Spends a little CPU on every run, so its run status has some to show."""
+    name = "busy"
+    interval = 0.05
+
+    def collect(self) -> None:
+        end = time.thread_time() + 0.01
+        while time.thread_time() < end:
+            pass
+
+
+def test_each_collector_records_its_own_cpu_time(buf, db):
+    import json
+
+    c = BusyCollector(buf, db)
+    c.start()
+    deadline = time.time() + 5
+    while db.get_watermark("run:busy") is None and time.time() < deadline:
+        time.sleep(0.02)
+    c.stop()
+    st = json.loads(db.get_watermark("run:busy"))
+    assert st["runs"] >= 1
+    assert st["cpu_s"] >= 0.01 * st["runs"]
+    assert st["cpu_wall_s"] >= 0

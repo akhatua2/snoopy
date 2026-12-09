@@ -246,6 +246,14 @@ class RunStatus:
     last_ok: float | None
     error: str = ""
     errors_since_ok: int = 0
+    cpu_s: float = 0.0       # its own CPU time over its runs...
+    cpu_wall_s: float = 0.0  # ...since the recorder started it
+    runs: int = 0
+
+    @property
+    def cpu_share(self) -> float | None:
+        """Share of one core this collector used, or None before it's known."""
+        return self.cpu_s / self.cpu_wall_s if self.cpu_wall_s > 0 else None
 
 
 def run_statuses(conn: sqlite3.Connection, now: float | None = None) -> list[RunStatus]:
@@ -283,7 +291,9 @@ def run_statuses(conn: sqlite3.Connection, now: float | None = None) -> list[Run
         else:
             status = "ok"
         out.append(RunStatus(name, status, last_ok, st.get("error", ""),
-                             int(st.get("errors_since_ok") or 0)))
+                             int(st.get("errors_since_ok") or 0),
+                             float(st.get("cpu_s") or 0), float(st.get("cpu_wall_s") or 0),
+                             int(st.get("runs") or 0)))
     return out
 
 

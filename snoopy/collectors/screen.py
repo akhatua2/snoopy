@@ -89,19 +89,10 @@ class ScreenCollector(BaseCollector):
         self._next_prune = 0.0
         self._yours = ""      # the app you last gave input to
         self._last_poll = 0.0
-        self._cpu_s = 0.0
-        self._cycles = 0
 
     # ── main loop ──────────────────────────────────────────────────────
     def collect(self) -> None:
-        cpu0 = time.thread_time()
-        try:
-            self._collect()
-        finally:
-            self._cpu_s += time.thread_time() - cpu0
-            self._cycles += 1
-            if config.SCREEN_TRACE and self._cycles % 300 == 0:  # every ~10 min
-                log.info("[screen] own CPU: %.2f s over %d cycles", self._cpu_s, self._cycles)
+        self._collect()  # its CPU time is counted by BaseCollector, like every collector's
 
     def _collect(self) -> None:
         now = time.time()
