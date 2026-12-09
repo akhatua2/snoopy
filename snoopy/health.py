@@ -289,6 +289,7 @@ def missing_helpers() -> list[str]:
         "dock_helper": config.DOCK_HELPER,
         "CalendarHelper.app": config.CALENDAR_HELPER,
         "LocationHelper.app": config.LOCATION_HELPER,
+        "AudioHelper.app": config.AUDIO_HELPER,
     }
     return [name for name, path in helpers.items()
             if not (path.exists() and (path.is_dir() or os.access(path, os.X_OK)))]

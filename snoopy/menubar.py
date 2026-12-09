@@ -32,7 +32,7 @@ import objc
 from Foundation import NSNotificationCenter, NSObject, NSTimer
 from PyObjCTools import AppHelper
 
-from snoopy import cat_icon
+from snoopy import audio, cat_icon, rec_pill
 from snoopy.collectors import permissions
 
 # Layer colours go through NSColor.CGColor(), which PyObjC hands back as an
@@ -1013,6 +1013,7 @@ class StatusBarController(NSObject):
         btn = self._item.button()
         btn.setTarget_(self)
         btn.setAction_("toggle:")
+        self._init_pill()
 
         self._build_panel()
 
@@ -1331,6 +1332,8 @@ class StatusBarController(NSObject):
         """Where the cat looks: at the mouse while it's moving (and for a
         few seconds after), else None for its own glances. Reading the mouse
         position needs no permission and costs next to nothing."""
+        if self._pill.state == rec_pill.NUDGE:
+            return self._look_at_pill()
         mouse = AppKit.NSEvent.mouseLocation()
         at = (round(mouse.x), round(mouse.y))
         if at != getattr(self, "_mouse_at", None):
@@ -1347,6 +1350,7 @@ class StatusBarController(NSObject):
     def _animate(self):
         state = self._current_state()
         now = time.monotonic()
+        self._update_pill(now)
         if state != self._state:
             self._state_from = self._state
             # Settling from the pop-up or wake-up into idle continues the same motion.
@@ -1367,6 +1371,152 @@ class StatusBarController(NSObject):
         if self._panel.isVisible() and key != self._panel_key:
             self._panel_key = key
             self._cat_view.setImage_(cat_icon.render(p, mono=False, height=40))
+
+    # ── Record pill ─────────────────────────────────────────────────────
+
+    def _init_pill(self):
+        """The record pill sits left of the cat (macOS puts a newer item to
+        the left) and is always there."""
+        self._pill = rec_pill.RecPill()
+        self._pill_key = None
+        self._pill_item = AppKit.NSStatusBar.systemStatusBar().statusItemWithLength_(
+            AppKit.NSVariableStatusItemLength)
+        self._pill_item.setAutosaveName_("SnoopyRecordPill")
+        b = self._pill_item.button()
+        b.setTarget_(self)
+        b.setAction_("pillClicked:")
+        b.setToolTip_("Record")
+        # No gray press highlight: the pill answers a click itself.
+        b.cell().setHighlightsBy_(AppKit.NSNoCellMask)
+        self._floater = None
+        self._stopped_at = -99.0
+        dnc = AppKit.NSDistributedNotificationCenter.defaultCenter()
+        dnc.addObserver_selector_name_object_(
+            self, "meetingStarted:", "com.snoopy.meetingStarted", None)
+        dnc.addObserver_selector_name_object_(self, "audioLevel:", audio.LEVEL, None)
+        dnc.addObserver_selector_name_object_(self, "audioState:", audio.STATE, None)
+        # The helper stops by itself without a heartbeat, so a crashed or
+        # quit menu bar never leaves the microphone on.
+        NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+            15.0, self, "audioPing:", None, True)
+        # Waiting in the background, mic off, so the first click is instant.
+        audio.launch()
+        audio.ping()
+
+    @objc.python_method
+    def _update_pill(self, now: float):
+        pill = self._pill
+        pill.tick(now)
+        look = pill.look(now)
+        if look != self._pill_key:
+            self._pill_key = look
+            image = rec_pill.render(look)
+            self._pill_item.button().setImage_(image)
+            if self._floater is not None:
+                self._floater.contentView().subviews()[0].setImage_(image)
+            self._pill_item.button().setToolTip_(
+                "Stop" if pill.state == rec_pill.RECORDING else "Record")
+        want_floater = pill.state == rec_pill.NUDGE and self._menu_bar_hidden()
+        if want_floater and self._floater is None:
+            self._show_floater(rec_pill.render(look))
+        elif not want_floater and self._floater is not None:
+            self._floater.orderOut_(None)
+            self._floater = None
+
+    @objc.python_method
+    def _menu_bar_hidden(self) -> bool:
+        """True while a full-screen app hides the menu bar: the cat's own
+        status window is then covered."""
+        win = self._item.button().window()
+        if win is None:
+            return False
+        return not (win.occlusionState() & AppKit.NSWindowOcclusionStateVisible)
+
+    @objc.python_method
+    def _look_at_pill(self):
+        cat, pill = self._item.button().window(), self._pill_item.button().window()
+        if cat is None or pill is None:
+            return None
+        c, p = cat.frame(), pill.frame()
+        dx = (p.origin.x + p.size.width / 2) - (c.origin.x + c.size.width / 2)
+        return cat_icon.look_at(dx, 0)
+
+    @objc.python_method
+    def _show_floater(self, image):
+        """The nudge, when the menu bar is hidden: the same pill on a small
+        dark capsule at the top middle of the screen, over the meeting."""
+        screen = AppKit.NSScreen.mainScreen().frame()
+        w, h = rec_pill.pill_width() + 12, rec_pill.IMAGE_H + 12
+        x = screen.origin.x + (screen.size.width - w) / 2
+        y = screen.origin.y + screen.size.height - h - 10
+        panel = AppKit.NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+            ((x, y), (w, h)),
+            AppKit.NSWindowStyleMaskBorderless | AppKit.NSWindowStyleMaskNonactivatingPanel,
+            AppKit.NSBackingStoreBuffered, False)
+        panel.setLevel_(AppKit.NSStatusWindowLevel)
+        panel.setCollectionBehavior_(
+            AppKit.NSWindowCollectionBehaviorCanJoinAllSpaces
+            | AppKit.NSWindowCollectionBehaviorFullScreenAuxiliary
+            | AppKit.NSWindowCollectionBehaviorStationary)
+        panel.setOpaque_(False)
+        panel.setBackgroundColor_(AppKit.NSColor.clearColor())
+        panel.setHasShadow_(True)
+        panel.setAppearance_(AppKit.NSAppearance.appearanceNamed_(AppKit.NSAppearanceNameDarkAqua))
+        bg = AppKit.NSVisualEffectView.alloc().initWithFrame_(((0, 0), (w, h)))
+        bg.setMaterial_(AppKit.NSVisualEffectMaterialHUDWindow)
+        bg.setState_(AppKit.NSVisualEffectStateActive)
+        bg.setWantsLayer_(True)
+        bg.layer().setCornerRadius_(h / 2)
+        bg.layer().setMasksToBounds_(True)
+        btn = AppKit.NSButton.alloc().initWithFrame_(((6, 6), (w - 12, h - 12)))
+        btn.setBordered_(False)
+        btn.setImage_(image)
+        btn.setTarget_(self)
+        btn.setAction_("pillClicked:")
+        bg.addSubview_(btn)
+        panel.setContentView_(bg)
+        panel.orderFrontRegardless()
+        self._floater = panel
+
+    @objc.typedSelector(b"v@:@")
+    def pillClicked_(self, _sender):
+        now = time.monotonic()
+        if self._pill.click(now) == "start":
+            if audio.start() is None:
+                self._pill.recording_changed(False, now)
+        else:
+            self._stopped_at = now
+            audio.stop()
+        self._update_pill(now)
+
+    @objc.typedSelector(b"v@:@")
+    def audioLevel_(self, note):
+        now = time.monotonic()
+        try:
+            level = float(note.object())
+        except (TypeError, ValueError):
+            return
+        # Levels with the pill idle mean a recording outlived a menu bar
+        # restart; pick it up. Stragglers right after a stop don't count.
+        if self._pill.state in (rec_pill.IDLE, rec_pill.NUDGE) and now - self._stopped_at > 3:
+            self._pill.recording_changed(True, now)
+        if self._pill.state == rec_pill.RECORDING:
+            self._pill.push_level(level)
+            # Draw each level as it arrives, not on the slower animation clock.
+            self._update_pill(now)
+
+    @objc.typedSelector(b"v@:@")
+    def audioState_(self, note):
+        if str(note.object()) in ("stopped", "denied"):
+            self._pill.recording_changed(False, time.monotonic())
+
+    @objc.typedSelector(b"v@:@")
+    def audioPing_(self, _timer):
+        audio.ping()
+
+    @objc.typedSelector(b"v@:@")
+    def meetingStarted_(self, _note):
+        self._pill.nudge(time.monotonic())
 
     # ── Panel content ───────────────────────────────────────────────────
 

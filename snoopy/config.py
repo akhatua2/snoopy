@@ -53,6 +53,8 @@ APPLIFECYCLE_INTERVAL = 10  # poll running apps for launches/quits
 CALENDAR_INTERVAL = 1800    # 30 minutes
 CALENDAR_HELPER = Path(__file__).resolve().parent.parent / "helpers" / "CalendarHelper.app"
 LOCATION_HELPER = Path(__file__).resolve().parent.parent / "helpers" / "LocationHelper.app"
+AUDIO_HELPER = Path(__file__).resolve().parent.parent / "helpers" / "AudioHelper.app"
+AUDIO_DIR = DATA_DIR / "audio"   # <day>/<HHMMSS>-mic.m4a, -sys.m4a and .json
 # Where the location helper writes its latest answer (the setup checklist reads it).
 LOCATION_OUT = Path(tempfile.gettempdir()) / "snoopy_location.json"
 OURA_INTERVAL = 86400       # once per day
