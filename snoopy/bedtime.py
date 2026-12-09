@@ -53,7 +53,7 @@ def usual_wake(db: str, today: dt.date) -> tuple[int, int]:
     mins = []
     for (iso,) in rows:
         try:
-            t = dt.datetime.fromisoformat(iso).astimezone()
+            t = dt.datetime.fromisoformat(iso)  # the clock where you slept
         except ValueError:
             continue
         if 4 <= t.hour < 12:

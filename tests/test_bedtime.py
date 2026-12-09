@@ -61,8 +61,6 @@ def test_wake_and_last_night_from_ring(tmp_path):
     c.commit()
     today = dt.date(2026, 12, 8)
     wake = bedtime.usual_wake(str(db), today)
-    assert (
-        wake == dt.datetime.fromisoformat("2026-12-07T08:29:00-08:00").astimezone().timetuple()[3:5]
-    )
+    assert wake == (8, 29)
     assert bedtime.last_night_minutes(str(db), today) == 288
     assert bedtime.usual_wake(str(tmp_path / "none.db"), today) == (8, 0)
