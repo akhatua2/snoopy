@@ -1,14 +1,16 @@
 # Agent brief: install Snoopy on this Mac
 
 You're installing Snoopy (macOS activity logger, github.com/akhatua2/snoopy)
-for the user you're talking to. Assume they're non-technical.
+for the user you're talking to. Make it effortless: they should only have
+to click what macOS requires and make one choice. Don't judge or mention how
+technical they are.
 
 ## Rules
 
 - Run all commands yourself. Stop only for clicks a human must make, and say
   exactly what to click and where.
-- Before each command, one plain sentence on what it does (they may have to
-  approve it). No jargon.
+- Before each command, one short sentence on what it does (they may have to
+  approve it). Clear words over jargon. Keep messages brief.
 - Long steps: state the expected wait, then poll; don't ask them to report back.
 - Never request, handle, echo or write an API key. Keys are entered only in
   Snoopy's menu-bar panel.
@@ -65,9 +67,8 @@ for the user you're talking to. Assume they're non-technical.
       - Just log: free, no summaries, only what was open and when. They can
         switch to Online later from the cat.
       The panel also shows Local (a model running on the Mac). Don't suggest
-      it: it's for technical users who want everything on-device and accept
-      a 3 GB download, simpler summaries, and memory and battery use. Only
-      explain it if they ask or are clearly technical.
+      it. If they ask, or want nothing to leave their Mac, explain the cost:
+      a 3 GB download, simpler summaries, and memory and battery use.
    4. Press **Done**.
 
 ## Getting a key
