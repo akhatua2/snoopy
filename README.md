@@ -76,4 +76,11 @@ Then follow those steps, one at a time.
 
 <br/>
 
+## Thanks
+
+To everyone who fixed something. Fixes are welcome, and the best ones are
+rewarded; see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+<br/>
+
 <p align="center"><sub>MIT License</sub></p>
