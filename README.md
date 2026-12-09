@@ -66,6 +66,14 @@ git clone https://github.com/akhatua2/snoopy.git && cd snoopy && uv sync && uv r
 
 Then click the cat in your menu bar. It walks you through what to allow and who writes your summaries.
 
+Or let a coding agent do all of it. Paste this into Claude Code, Codex or Cursor:
+
+```text
+Set up Snoopy on my Mac for me. I'm not technical, so explain each step simply.
+First run: curl -fsSL https://raw.githubusercontent.com/akhatua2/snoopy/main/SETUP.md
+Then follow those steps exactly, one at a time.
+```
+
 <br/>
 
 <p align="center"><sub>MIT License</sub></p>
