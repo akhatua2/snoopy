@@ -11,11 +11,15 @@
 // (the optional last argument starts a recording right away, for when the
 // first click is what launches it). Each recording is two files, so your
 // voice and everyone else's stay apart for transcription later:
-//   <day>/<stem>-mic.m4a   the microphone, leveled (you, and the room)
+//   <day>/<stem>-mic.m4a   the microphone (you, and the room), with the
+//                          laptop's own sound taken out and the volume
+//                          leveled; until that finishes, just after a stop,
+//                          it is <stem>-mic-raw.m4a
 //   <day>/<stem>-sys.m4a   what the Mac plays (the other side of a call)
 // and, when it stops, <day>/<stem>.json:
 //   {"start": …, "end": …, "mic": "<stem>-mic.m4a" | null,
-//    "sys": "<stem>-sys.m4a" | null, "status": "ok" | "abandoned"}
+//    "sys": "<stem>-sys.m4a" | null, "echo_removed": true | false,
+//    "status": "ok" | "abandoned"}
 //
 // Talks to the menu bar with distributed notifications only:
 //   listens com.snoopy.audio.start   object "<day>/<stem>": start recording
@@ -31,6 +35,8 @@
 // allowed or available, it records the microphone alone.
 //
 //   audio_helper level in.m4a out.m4a   levels an existing file (tests, old clips)
+//   audio_helper clean mic.m4a sys.m4a <shift samples> out.m4a
+//                                       removes echo and levels, as after a stop
 //
 // Build, signed with the same Apple Development identity as Snoopy.app so
 // macOS keeps the microphone permission across rebuilds (an ad-hoc "-"
@@ -42,6 +48,7 @@
 import AVFoundation
 import AudioToolbox
 import CoreAudio
+import Accelerate
 import Foundation
 
 func log(_ msg: String) {
@@ -73,6 +80,8 @@ func level(_ buf: AVAudioPCMBuffer) -> Float {
 let levelLock = NSLock()
 var micLevel: Float = 0
 var micFrames = 0, sysFrames = 0
+var micHost: UInt64 = 0, sysHost: UInt64 = 0
+var sysHeard = false
 var sysLevel: Float = 0
 
 func aacFile(_ url: URL, _ fmt: AVAudioFormat) throws -> AVAudioFile {
@@ -103,7 +112,10 @@ struct AGC {
     let maxGain: Float = 63.0        // +36 dB, enough for a whisper
     let minGain: Float = 0.25        // -12 dB, for shouting into the mic
 
-    mutating func process(_ x: UnsafeMutablePointer<Float>, _ n: Int, sampleRate: Double) {
+    /// `hold` keeps the gain where it is: while only the far side of a call
+    /// is playing, the mic hears just leftover echo, which must not be raised.
+    mutating func process(_ x: UnsafeMutablePointer<Float>, _ n: Int, sampleRate: Double,
+                          hold: Bool = false) {
         let block = max(1, Int(sampleRate / 100))
         var i = 0
         while i < n {
@@ -112,7 +124,7 @@ struct AGC {
             for k in 0..<m { let v = x[i + k]; sum += v * v }
             let rms = (sum / Float(m)).squareRoot()
             var next = gain
-            if rms > gate {
+            if rms > gate && !hold {
                 let want = min(maxGain, max(minGain, target / rms))
                 // Loud: catch it within a few blocks. Quiet: rise over ~a second.
                 let rate: Float = want < gain ? 0.35 : 0.012
@@ -157,22 +169,27 @@ func startMic(_ s: Session) -> Bool {
     guard let mono = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: hw.sampleRate,
                                    channels: 1, interleaved: false) else { return false }
     do {
-        micFile = try aacFile(s.dir.appendingPathComponent("\(s.stem)-mic.m4a"), mono)
+        micFile = try aacFile(s.dir.appendingPathComponent("\(s.stem)-mic-raw.m4a"), mono)
     } catch {
         log("mic file failed: \(error)")
         return false
     }
     micAGC = AGC()
-    input.installTap(onBus: 0, bufferSize: 1024, format: hw) { buf, _ in
+    // The raw mic is saved as heard; echo removal and leveling run once the
+    // recording stops. Leveling here only drives the pill's bars.
+    input.installTap(onBus: 0, bufferSize: 1024, format: hw) { buf, when in
         guard let one = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: buf.frameLength),
               let src = buf.floatChannelData, let dst = one.floatChannelData else { return }
         one.frameLength = buf.frameLength
         let step = buf.format.isInterleaved ? Int(buf.format.channelCount) : 1
         for i in 0..<Int(buf.frameLength) { dst[0][i] = src[0][i * step] }
-        micAGC.process(dst[0], Int(one.frameLength), sampleRate: mono.sampleRate)
         try? micFile?.write(from: one)
+        micAGC.process(dst[0], Int(one.frameLength), sampleRate: mono.sampleRate)
         let l = level(one)
-        levelLock.lock(); micFrames += Int(one.frameLength); micLevel = l; levelLock.unlock()
+        levelLock.lock()
+        if micFrames == 0 { micHost = when.hostTime }
+        micFrames += Int(one.frameLength); micLevel = l
+        levelLock.unlock()
     }
     do { try engine.start() } catch {
         input.removeTap(onBus: 0)
@@ -273,12 +290,16 @@ func startSys(_ s: Session) -> Bool {
         log("sys file failed: \(error)")
         return false
     }
-    let status = AudioDeviceCreateIOProcIDWithBlock(&ioProc, aggID, sysQueue) { _, inData, _, _, _ in
+    let status = AudioDeviceCreateIOProcIDWithBlock(&ioProc, aggID, sysQueue) { _, inData, inTime, _, _ in
         guard let buf = AVAudioPCMBuffer(pcmFormat: fmt, bufferListNoCopy: inData,
                                          deallocator: nil) else { return }
         try? sysFile?.write(from: buf)
         let l = level(buf)
-        levelLock.lock(); sysFrames += Int(buf.frameLength); sysLevel = l; levelLock.unlock()
+        levelLock.lock()
+        if sysFrames == 0 { sysHost = inTime.pointee.mHostTime }
+        sysFrames += Int(buf.frameLength); sysLevel = l
+        if l > 0 { sysHeard = true }
+        levelLock.unlock()
     }
     guard status == noErr, AudioDeviceStart(aggID, ioProc) == noErr else {
         log("sys start failed \(status)")
@@ -309,7 +330,10 @@ func startRecording(_ rel: String) {
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let s = Session(dir: dir, stem: parts[1], start: Date().timeIntervalSince1970)
     session = s
-    levelLock.lock(); micFrames = 0; sysFrames = 0; micLevel = 0; sysLevel = 0; levelLock.unlock()
+    levelLock.lock()
+    micFrames = 0; sysFrames = 0; micLevel = 0; sysLevel = 0
+    micHost = 0; sysHost = 0; sysHeard = false
+    levelLock.unlock()
     announced = false
     func go(_ allowed: Bool) {
         micAllowed = allowed
@@ -334,24 +358,61 @@ func stopRecording(_ status: String) {
     session = nil
     if hasMic { stopMic() }
     if hasSys { stopSys() }
-    let meta: [String: Any] = [
-        "start": s.start,
-        "end": Date().timeIntervalSince1970,
-        "mic": hasMic ? "\(s.stem)-mic.m4a" : NSNull(),
-        "sys": hasSys ? "\(s.stem)-sys.m4a" : NSNull(),
-        "status": status,
-    ]
-    if hasMic || hasSys,
-       let data = try? JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted]) {
-        try? data.write(to: s.dir.appendingPathComponent("\(s.stem).json"))
-    }
+    let end = Date().timeIntervalSince1970
+    let mic = hasMic, sys = hasSys
+    levelLock.lock()
+    let heard = sysHeard, mh = micHost, sh = sysHost
+    levelLock.unlock()
     hasMic = false
     hasSys = false
     post("com.snoopy.audio.state", "stopped")
+    guard mic || sys else { return }
+    // Seconds the laptop's sound started after the mic, from the clocks
+    // both stamped on their first samples.
+    var shiftSeconds = 0.0
+    if mh > 0 && sh > 0 {
+        shiftSeconds = (Double(AudioConvertHostTimeToNanos(sh)) - Double(AudioConvertHostTimeToNanos(mh))) / 1e9
+    }
+    finishing.enter()
+    work.async {
+        var echo = false
+        if mic {
+            let raw = s.dir.appendingPathComponent("\(s.stem)-mic-raw.m4a")
+            let out = s.dir.appendingPathComponent("\(s.stem)-mic.m4a")
+            let sysURL = sys && heard ? s.dir.appendingPathComponent("\(s.stem)-sys.m4a") : nil
+            let rate = (try? AVAudioFile(forReading: raw))?.processingFormat.sampleRate ?? 48000
+            do {
+                echo = try finishMic(raw: raw, sys: sysURL, shift: Int(shiftSeconds * rate), out: out)
+                try? FileManager.default.removeItem(at: raw)
+            } catch {
+                log("finishing the mic failed: \(error)")
+                try? FileManager.default.removeItem(at: out)
+                try? FileManager.default.moveItem(at: raw, to: out)
+            }
+        }
+        let meta: [String: Any] = [
+            "start": s.start,
+            "end": end,
+            "mic": mic ? "\(s.stem)-mic.m4a" : NSNull(),
+            "sys": sys ? "\(s.stem)-sys.m4a" : NSNull(),
+            "echo_removed": echo,
+            "status": status,
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted]) {
+            try? data.write(to: s.dir.appendingPathComponent("\(s.stem).json"))
+        }
+        finishing.leave()
+    }
 }
+
+/// Echo removal and leveling run here after each recording, off the main
+/// thread so a new recording can start meanwhile.
+let work = DispatchQueue(label: "snoopy.audio.finish")
+let finishing = DispatchGroup()
 
 func quit() {
     stopRecording("abandoned")
+    finishing.wait()
     destroyTap()
     exit(0)
 }
@@ -360,6 +421,13 @@ func quit() {
 
 let args = CommandLine.arguments
 if args.count == 4, args[1] == "level" { levelFile(args[2], args[3]); exit(0) }
+if args.count == 6, args[1] == "clean" {
+    let t = Date()
+    let ran = (try? finishMic(raw: URL(fileURLWithPath: args[2]), sys: URL(fileURLWithPath: args[3]),
+                              shift: Int(args[4]) ?? 0, out: URL(fileURLWithPath: args[5]))) ?? false
+    log(String(format: "clean %@ in %.1fs", ran ? "removed echo" : "leveled only", Date().timeIntervalSince(t)))
+    exit(0)
+}
 guard args.count >= 3, args[1] == "serve" else {
     log("usage: audio_helper serve <audio dir> [<day>/<stem>] | level <in> <out>")
     exit(2)
@@ -428,3 +496,299 @@ func levelFile(_ inPath: String, _ outPath: String) {
     }
 }
 
+
+// ── Echo removal ────────────────────────────────────────────────────────
+// On laptop speakers the mic also hears the other side of the call. Both
+// sides are saved, so after a recording stops the laptop's own sound is
+// used to take that echo out of the mic track: an adaptive filter learns how
+// the speakers sound at the mic and subtracts it, then whatever echo is left
+// is turned down wherever the far side was louder than you.
+
+final class CFFT {
+    let m: Int
+    private let log2m: vDSP_Length
+    private let setup: FFTSetup
+    init(_ m: Int) {
+        self.m = m
+        log2m = vDSP_Length(Int(log2(Double(m))))
+        setup = vDSP_create_fftsetup(log2m, FFTRadix(kFFTRadix2))!
+    }
+    deinit { vDSP_destroy_fftsetup(setup) }
+    func run(_ re: inout [Float], _ im: inout [Float], inverse: Bool) {
+        re.withUnsafeMutableBufferPointer { r in
+            im.withUnsafeMutableBufferPointer { i in
+                var sp = DSPSplitComplex(realp: r.baseAddress!, imagp: i.baseAddress!)
+                vDSP_fft_zip(setup, &sp, 1, log2m, FFTDirection(inverse ? FFT_INVERSE : FFT_FORWARD))
+            }
+        }
+        if inverse {
+            let k = 1 / Float(m)
+            for j in 0..<m { re[j] *= k; im[j] *= k }
+        }
+    }
+}
+
+/// Partitioned-block frequency-domain adaptive filter (overlap-save).
+struct EchoCanceller {
+    static let N = 256
+    let M = 512
+    let P: Int
+    let fft = CFFT(512)
+    var xr: [[Float]], xi: [[Float]], wr: [[Float]], wi: [[Float]]
+    var lastRef = [Float](repeating: 0, count: 256)
+    var next = 0
+    var blocks = 0
+    var worse = 0
+
+    init(partitions: Int) {
+        P = partitions
+        let z = [Float](repeating: 0, count: 512)
+        xr = Array(repeating: z, count: partitions)
+        xi = xr; wr = xr; wi = xr
+    }
+
+    /// One block of N samples: the mic `d` and the laptop's sound `x`.
+    /// Returns the mic with the echo taken out, and the echo it removed.
+    mutating func process(_ d: [Float], _ x: [Float]) -> (e: [Float], y: [Float]) {
+        let N = EchoCanceller.N
+        var fr = lastRef + x
+        var fi = [Float](repeating: 0, count: M)
+        lastRef = x
+        fft.run(&fr, &fi, inverse: false)
+        xr.removeLast(); xi.removeLast()
+        xr.insert(fr, at: 0); xi.insert(fi, at: 0)
+
+        var yr = [Float](repeating: 0, count: M), yi = yr
+        for p in 0..<P {
+            let a = wr[p], b = wi[p], c = xr[p], q = xi[p]
+            for k in 0..<M { yr[k] += a[k] * c[k] - b[k] * q[k]; yi[k] += a[k] * q[k] + b[k] * c[k] }
+        }
+        fft.run(&yr, &yi, inverse: true)
+        let y = Array(yr[N..<M])
+        var e = [Float](repeating: 0, count: N)
+        var pe: Float = 0, py: Float = 0, px: Float = 0, pd: Float = 0
+        for i in 0..<N {
+            e[i] = d[i] - y[i]
+            pe += e[i] * e[i]; py += y[i] * y[i]; px += x[i] * x[i]; pd += d[i] * d[i]
+        }
+        blocks += 1
+        // Learn only while the far side plays, and slowly while you talk
+        // over it (then the error is mostly your voice, not echo).
+        if px > Float(N) * 1e-7 {
+            var er = [Float](repeating: 0, count: M), ei = er
+            for i in 0..<N { er[N + i] = e[i] }
+            fft.run(&er, &ei, inverse: false)
+            let beta = max(min(1, py / (pe + 1e-9)), blocks < 600 ? 0.25 : 0.03)
+            let mu: Float = 0.5 * beta
+            var norm = [Float](repeating: 1e-6 * Float(M), count: M)
+            for p in 0..<P {
+                let c = xr[p], q = xi[p]
+                for k in 0..<M { norm[k] += c[k] * c[k] + q[k] * q[k] }
+            }
+            for p in 0..<P {
+                let c = xr[p], q = xi[p]
+                for k in 0..<M {
+                    let g = mu / norm[k]
+                    wr[p][k] += g * (c[k] * er[k] + q[k] * ei[k])
+                    wi[p][k] += g * (c[k] * ei[k] - q[k] * er[k])
+                }
+            }
+            // Keep one partition a true N-tap filter each block.
+            do {
+                let idx = next
+                var tr = wr[idx], ti = wi[idx]
+                fft.run(&tr, &ti, inverse: true)
+                for i in N..<M { tr[i] = 0 }
+                for i in 0..<M { ti[i] = 0 }
+                fft.run(&tr, &ti, inverse: false)
+                wr[idx] = tr; wi[idx] = ti
+            }
+            next = (next + 1) % P
+        }
+        // A filter that keeps making things worse has gone off: start over.
+        // One bad block is normal (a sound starting); a run of them is not.
+        worse = pe > 2 * pd && pd > 1e-9 ? worse + 1 : 0
+        if worse > 50 {
+            for p in 0..<P { for k in 0..<M { wr[p][k] = 0; wi[p][k] = 0 } }
+            worse = 0
+        }
+        if pe > pd { return (d, [Float](repeating: 0, count: N)) }
+        return (e, y)
+    }
+}
+
+/// Turns down what is left of the echo. How much leaks past the filter is
+/// learned from how the leftover rises and falls with the removed echo (your
+/// voice doesn't follow the far side, so it doesn't count); only that much
+/// is taken out, per frequency, so you aren't cut along with it.
+/// Adds one block of delay.
+struct EchoSuppressor {
+    let N = EchoCanceller.N, M = 512
+    let fft = CFFT(512)
+    let win: [Float] = (0..<512).map { sqrtf(0.5 - 0.5 * cosf(2 * .pi * Float($0) / 512)) }
+    var ePrev = [Float](repeating: 0, count: 256), yPrev = [Float](repeating: 0, count: 256)
+    var tail = [Float](repeating: 0, count: 256)
+    var gain = [Float](repeating: 1, count: 512)
+    var leftover = [Float](repeating: 0, count: 512)   // smoothed residual echo power per bin
+    var meanE: Float = 0, meanY: Float = 0, cov: Float = 0, varY: Float = 0
+    var leak: Float = 0.1
+    /// True when what comes out is mostly leftover echo: don't level it up.
+    var mostlyEcho = false
+
+    mutating func process(_ e: [Float], _ y: [Float]) -> [Float] {
+        var pe: Float = 0, py: Float = 0
+        for i in 0..<N { pe += e[i] * e[i]; py += y[i] * y[i] }
+        let a: Float = 0.02
+        meanE += a * (pe - meanE); meanY += a * (py - meanY)
+        cov += a * ((pe - meanE) * (py - meanY) - cov)
+        varY += a * ((py - meanY) * (py - meanY) - varY)
+        if varY > 1e-14 { leak = min(0.5, max(0.003, cov / varY)) }
+
+        var er = ePrev + e, yr = yPrev + y
+        ePrev = e; yPrev = y
+        for i in 0..<M { er[i] *= win[i]; yr[i] *= win[i] }
+        var ei = [Float](repeating: 0, count: M), yi = ei
+        fft.run(&er, &ei, inverse: false)
+        fft.run(&yr, &yi, inverse: false)
+        var outPow: Float = 0, echoPow: Float = 0
+        for k in 0..<M {
+            let se = er[k] * er[k] + ei[k] * ei[k], sy = yr[k] * yr[k] + yi[k] * yi[k]
+            let r = leak * sy
+            leftover[k] = r > leftover[k] ? r : 0.85 * leftover[k] + 0.15 * r
+            let g = max(0.05, 1 - 2 * leftover[k] / (se + 1e-12))
+            gain[k] = g < gain[k] ? g : 0.6 * gain[k] + 0.4 * g
+            er[k] *= gain[k]; ei[k] *= gain[k]
+            outPow += se * gain[k] * gain[k]
+            echoPow += min(se, leftover[k]) * gain[k] * gain[k]
+        }
+        mostlyEcho = outPow < 3 * echoPow + 1e-10
+        fft.run(&er, &ei, inverse: true)
+        var out = [Float](repeating: 0, count: N)
+        for i in 0..<N { out[i] = tail[i] + er[i] * win[i] }
+        for i in 0..<N { tail[i] = er[N + i] * win[N + i] }
+        return out
+    }
+}
+
+/// Reads a sound file as mono floats, in whatever pieces are asked for.
+final class MonoReader {
+    let file: AVAudioFile
+    let buf: AVAudioPCMBuffer
+    var pending: [Float] = []
+    var pos = 0
+    var done = false
+    var sampleRate: Double { file.processingFormat.sampleRate }
+
+    init?(_ url: URL) {
+        guard let f = try? AVAudioFile(forReading: url),
+              let b = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: 4096) else { return nil }
+        file = f; buf = b
+    }
+
+    private func fill() {
+        do { try file.read(into: buf, frameCount: 4096) } catch { done = true; return }
+        let n = Int(buf.frameLength)
+        if n == 0 { done = true; return }
+        let ch = Int(buf.format.channelCount), inter = buf.format.isInterleaved
+        let data = buf.floatChannelData!
+        for i in 0..<n {
+            var v: Float = 0
+            for c in 0..<ch { v += inter ? data[0][i * ch + c] : data[c][i] }
+            pending.append(v / Float(ch))
+        }
+    }
+
+    func read(_ n: Int) -> [Float] {
+        while pending.count - pos < n && !done { fill() }
+        let end = min(pos + n, pending.count)
+        let out = Array(pending[pos..<end])
+        pos = end
+        if pos > 1 << 16 { pending.removeFirst(pos); pos = 0 }
+        return out
+    }
+
+    func skip(_ n: Int) {
+        var left = n
+        while left > 0 {
+            let got = read(min(left, 4096)).count
+            if got == 0 { return }
+            left -= got
+        }
+    }
+}
+
+/// Makes the final mic track from the raw one: echo removed using the
+/// laptop's sound (when given), then leveled. `shift` is how many samples
+/// the laptop's sound started after the mic. Returns whether echo removal ran.
+@discardableResult
+func finishMic(raw: URL, sys: URL?, shift: Int, out: URL) throws -> Bool {
+    guard let mic = MonoReader(raw),
+          let mono = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: mic.sampleRate,
+                                   channels: 1, interleaved: false),
+          let block = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: 4096) else {
+        throw NSError(domain: "audio_helper", code: 1)
+    }
+    let file = try aacFile(out, mono)
+    var agc = AGC()
+    let skipLevel = ProcessInfo.processInfo.environment["SNOOPY_NO_LEVEL"] != nil   // tests
+    var pendingOut: [Float] = []
+    func emit(_ samples: [Float], hold: Bool) {
+        pendingOut += samples
+        while pendingOut.count >= 2048 {
+            write(Array(pendingOut[0..<2048]), hold: hold)
+            pendingOut.removeFirst(2048)
+        }
+    }
+    func write(_ samples: [Float], hold: Bool) {
+        block.frameLength = AVAudioFrameCount(samples.count)
+        let dst = block.floatChannelData![0]
+        for i in 0..<samples.count { dst[i] = samples[i] }
+        if !skipLevel { agc.process(dst, samples.count, sampleRate: mono.sampleRate, hold: hold) }
+        try? file.write(from: block)
+    }
+
+    var ref: MonoReader? = nil
+    if let sys, let r = MonoReader(sys), r.sampleRate == mic.sampleRate { ref = r }
+    guard let ref else {
+        while true {
+            let d = mic.read(4096)
+            if d.isEmpty { break }
+            write(d, hold: false)
+        }
+        return false
+    }
+
+    // Line the laptop's sound up with the mic, starting it 10 ms early so an
+    // echo that reaches the mic a little sooner than the clocks say still
+    // falls inside the filter.
+    let early = Int(mic.sampleRate * 0.010)
+    var lead = shift + early        // zeros to put before the laptop's sound
+    if lead < 0 { ref.skip(-lead); lead = 0 }
+
+    let N = EchoCanceller.N
+    var aec = EchoCanceller(partitions: 24)   // 24 × 256 samples ≈ 128 ms of echo at 48 kHz
+    var res = EchoSuppressor()
+    var first = true
+    var micEnded = false
+    var flush = 0
+    while flush < 1 {
+        var d = mic.read(N)
+        if d.isEmpty { micEnded = true }
+        let real = d.count
+        if d.count < N { d += [Float](repeating: 0, count: N - d.count) }
+        var x: [Float]
+        if lead >= N { x = [Float](repeating: 0, count: N); lead -= N }
+        else {
+            x = [Float](repeating: 0, count: lead) + ref.read(N - lead)
+            lead = 0
+            if x.count < N { x += [Float](repeating: 0, count: N - x.count) }
+        }
+        let (e, y) = aec.process(d, x)
+        let o = res.process(e, y)
+        let hold = res.mostlyEcho
+        if first { first = false } else { emit(o, hold: hold) }
+        if micEnded { flush += 1 } else if real < N { micEnded = true }
+    }
+    if !pendingOut.isEmpty { write(pendingOut, hold: false) }
+    return true
+}
