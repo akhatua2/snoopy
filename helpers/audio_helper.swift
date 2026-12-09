@@ -66,9 +66,10 @@ func post(_ name: String, _ value: String) {
 // ── Levels ──────────────────────────────────────────────────────────────
 
 /// Loudness of a buffer in 0..1 for the pill: RMS in dBFS, mapped from
-/// -45 dB (the leveled room's hiss, so silence stays flat) to -12 dB (loud
-/// talk after leveling).
-func level(_ buf: AVAudioPCMBuffer) -> Float {
+/// `lo` (silence stays flat) to `hi` (loud). The mic is measured as it comes
+/// in, before any leveling: a call playing through the speakers used to pull
+/// the leveling down and leave your own voice barely moving the bars.
+func level(_ buf: AVAudioPCMBuffer, lo: Float = -45, hi: Float = -12) -> Float {
     guard let ch = buf.floatChannelData, buf.frameLength > 0 else { return 0 }
     let n = Int(buf.frameLength)
     var sum: Float = 0
@@ -76,7 +77,7 @@ func level(_ buf: AVAudioPCMBuffer) -> Float {
     let stride = buf.format.isInterleaved ? Int(buf.format.channelCount) : 1
     for i in 0..<n { let v = p[i * stride]; sum += v * v }
     let db = 10 * log10(max(sum / Float(n), 1e-10))
-    return min(1, max(0, (db + 45) / 33))
+    return min(1, max(0, (db - lo) / (hi - lo)))
 }
 
 let levelLock = NSLock()
@@ -143,7 +144,6 @@ struct AGC {
     }
 }
 
-var micAGC = AGC()
 
 
 // ── Recording state ─────────────────────────────────────────────────────
@@ -176,9 +176,8 @@ func startMic(_ s: Session) -> Bool {
         log("mic file failed: \(error)")
         return false
     }
-    micAGC = AGC()
     // The raw mic is saved as heard; echo removal and leveling run once the
-    // recording stops. Leveling here only drives the pill's bars.
+    // recording stops.
     input.installTap(onBus: 0, bufferSize: 1024, format: hw) { buf, when in
         guard let one = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: buf.frameLength),
               let src = buf.floatChannelData, let dst = one.floatChannelData else { return }
@@ -186,8 +185,8 @@ func startMic(_ s: Session) -> Bool {
         let step = buf.format.isInterleaved ? Int(buf.format.channelCount) : 1
         for i in 0..<Int(buf.frameLength) { dst[0][i] = src[0][i * step] }
         try? micFile?.write(from: one)
-        micAGC.process(dst[0], Int(one.frameLength), sampleRate: mono.sampleRate)
-        let l = level(one)
+        // a laptop mic hears normal talk at about -40 dB, a quiet room at -60
+        let l = level(one, lo: -58, hi: -26)
         levelLock.lock()
         if micFrames == 0 { micHost = when.hostTime }
         micFrames += Int(one.frameLength); micLevel = l
@@ -296,7 +295,7 @@ func startSys(_ s: Session) -> Bool {
         guard let buf = AVAudioPCMBuffer(pcmFormat: fmt, bufferListNoCopy: inData,
                                          deallocator: nil) else { return }
         try? sysFile?.write(from: buf)
-        let l = level(buf)
+        let l = level(buf, lo: -45, hi: -10)
         levelLock.lock()
         if sysFrames == 0 { sysHost = inTime.pointee.mHostTime }
         sysFrames += Int(buf.frameLength); sysLevel = l
