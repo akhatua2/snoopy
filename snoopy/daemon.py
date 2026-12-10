@@ -39,6 +39,7 @@ from snoopy.collectors.notes import NotesCollector
 from snoopy.collectors.notifications import NotificationCollector
 from snoopy.collectors.oura import OuraCollector
 from snoopy.collectors.pagecontent import PageContentCollector
+from snoopy.collectors.photos import PhotosCollector
 from snoopy.collectors.playing import PlayingCollector
 from snoopy.collectors.reminders import RemindersCollector
 from snoopy.collectors.screen import ScreenCollector
@@ -72,6 +73,7 @@ ALL_COLLECTORS = [
     ClaudeCollector,
     AntigravityCollector,
     FocusCollector,
+    PhotosCollector,
     ClipboardCollector,
     NetworkCollector,
     FilesystemCollector,
