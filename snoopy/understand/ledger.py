@@ -24,6 +24,7 @@ import time
 
 from snoopy import journal
 from snoopy.understand import mid
+from snoopy.understand.recover import recover, where
 
 log = logging.getLogger(__name__)
 
@@ -226,7 +227,8 @@ def update(conn: sqlite3.Connection, provider, now: float, max_calls: int = 4) -
         try:
             n, newest = step(conn, provider, now)
         except Exception as e:  # noqa: BLE001 - try again next pass
-            log.warning("[ledger] failed: %s", e)
+            recover(conn)
+            log.warning("[ledger] failed at %s: %s", where(e), e)
             break
         calls += n
         # Reading the newest stretch again now would send the same lines
