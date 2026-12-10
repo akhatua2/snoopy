@@ -15,6 +15,7 @@ import time
 from logging.handlers import RotatingFileHandler
 
 from snoopy.buffer import EventBuffer
+from snoopy.collectors.antigravity import AntigravityCollector
 from snoopy.collectors.applifecycle import AppLifecycleCollector
 from snoopy.collectors.audio import AudioCollector
 from snoopy.collectors.battery import BatteryCollector
@@ -66,6 +67,7 @@ ALL_COLLECTORS = [
     BrowserCollector,
     ShellCollector,
     ClaudeCollector,
+    AntigravityCollector,
     ClipboardCollector,
     NetworkCollector,
     FilesystemCollector,

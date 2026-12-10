@@ -37,7 +37,7 @@ AWAY_MIN_S = 15 * 60     # shorter absent runs are just pauses
 class Presence:
     input_s: float
     sent: int            # messages you sent, from any device
-    prompts: int         # prompts you gave Claude Code, typed or dictated
+    prompts: int         # prompts you gave Claude Code or Antigravity, typed or dictated
     call: bool           # a microphone was on
     playing: bool        # a show or video was playing
     shut: bool           # the Mac slept or locked during the slice
@@ -62,7 +62,8 @@ class Presence:
         if self.shut:
             bits.append("the Mac slept or locked")
         if self.prompts:
-            bits.append(f"{self.prompts} prompt(s) given to Claude Code, maybe by voice")
+            bits.append(f"{self.prompts} prompt(s) given to Claude Code or Antigravity, "
+                        "maybe by voice")
         if self.sent:
             bits.append(f"{self.sent} message(s) sent, possibly from the phone")
         if self.call:
@@ -147,8 +148,10 @@ def measure(conn: sqlite3.Connection, a: float, b: float | None = None) -> Prese
             + _one(conn, "SELECT COUNT(*) FROM chat_messages WHERE from_me = 1"
                          " AND coalesce(sent_at, timestamp) >= ?"
                          " AND coalesce(sent_at, timestamp) < ?", (a, b)))
-    prompts = _one(conn, "SELECT COUNT(*) FROM claude_events WHERE message_type = 'user'"
-                         " AND timestamp >= ? AND timestamp < ?", (a, b))
+    prompts = (_one(conn, "SELECT COUNT(*) FROM claude_events WHERE message_type = 'user'"
+                          " AND timestamp >= ? AND timestamp < ?", (a, b))
+               + _one(conn, "SELECT COUNT(*) FROM agent_messages WHERE role = 'user'"
+                            " AND timestamp >= ? AND timestamp < ?", (a, b)))
     playing = _one(conn, "SELECT COUNT(*) FROM playing_events WHERE timestamp < ?"
                          " AND timestamp > ? AND timestamp + coalesce(duration_s, 0) > ?",
                    (b, a - LONGEST_ROW_S, a)) > 0
