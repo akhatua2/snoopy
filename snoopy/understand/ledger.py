@@ -180,8 +180,10 @@ def merge(conn, raw: dict, items, now: float, open_ids: dict[str, int]) -> int:
     return added
 
 
-def step(conn: sqlite3.Connection, provider, now: float) -> int:
-    """Read the next stretch of items. Returns 1 if a call was made."""
+def step(conn: sqlite3.Connection, provider, now: float) -> tuple[int, bool]:
+    """Read the next stretch of items. Returns 1 if a call was made, and
+    whether the stretch reached the newest read slice (then it's read again
+    on the next pass, as it fills in, not now)."""
     ensure_schema(conn)
     floor = now - KEEP_DAYS * 86400
     row = conn.execute("SELECT v FROM ledger_state WHERE k = 'read_to'").fetchone()
@@ -189,10 +191,10 @@ def step(conn: sqlite3.Connection, provider, now: float) -> int:
     done_to = conn.execute("SELECT max(start) FROM slices WHERE state IN ('done', 'empty', 'away')"
                            ).fetchone()[0]
     if done_to is None:
-        return 0
+        return 0, True
     b = min(a + WINDOW_S, done_to + mid.SLICE_S)
     if b - a < mid.SLICE_S:
-        return 0
+        return 0, True
     items = mid._items(conn, a, b)
     if items:
         opens = [e for e in entries(conn, "todo") if e["status"] == "open"]
@@ -209,7 +211,7 @@ def step(conn: sqlite3.Connection, provider, now: float) -> int:
     read_to = b if b < done_to else max(a, b - 3600)
     conn.execute("INSERT OR REPLACE INTO ledger_state (k, v) VALUES ('read_to', ?)", (read_to,))
     conn.commit()
-    return 1 if items else 0
+    return (1 if items else 0), b >= done_to
 
 
 _last = [0.0]
@@ -222,11 +224,13 @@ def update(conn: sqlite3.Connection, provider, now: float, max_calls: int = 4) -
     calls = 0
     while calls < max_calls:
         try:
-            n = step(conn, provider, now)
+            n, newest = step(conn, provider, now)
         except Exception as e:  # noqa: BLE001 - try again next pass
             log.warning("[ledger] failed: %s", e)
             break
-        if not n:
+        calls += n
+        # Reading the newest stretch again now would send the same lines
+        # (it did, up to four times a pass); the next pass has more of it.
+        if not n or newest:
             break
-        calls += 1
     return calls
