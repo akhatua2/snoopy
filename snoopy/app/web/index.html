@@ -788,9 +788,27 @@ $("#dayv").addEventListener("scroll", () => {
 // Closing the window only hides it, and opening it refreshes, so a hidden page
 // skips these: each one pulled in today's screenshots again (~25 MB a minute).
 setInterval(() => { if (!document.hidden && S.mode === "day" && S.day && S.day.isToday) window.snoopyRefresh(); }, 60000);
-(async () => { await loadDays(); if (S.date) go(S.date); loadPeople(); })();
-// The page stays hidden until the first day is drawn, so it opens complete.
+// The window lets go of this page while it's closed (see SnoopyWindow in
+// window.py), so it asks where you were first and hands that back on reopening.
+window.snoopyPlace = () => JSON.stringify({date: S.date, zoom: S.zoom, mode: S.mode,
+                                           person: S.person, scroll: $("#dayv").scrollTop});
+(async () => {
+  const p = window.snoopyResume || {};
+  await loadDays();
+  if (p.date && S.days.some(d => d.date === p.date)) S.date = p.date;
+  if (["todo", "done", "leisure"].includes(p.mode)) openList(p.mode);
+  else if (p.mode === "person" && p.person) openPerson(p.person);
+  else if (S.date) {   // a day; an answer isn't kept, so Ask comes back as its day
+    // High and Mid draw once their thread is in: have it first, or the jump to
+    // the day lands after the scroll below
+    if (p.scroll && p.zoom !== "low") await loadThread();
+    await go(S.date, p.zoom ? {zoom: p.zoom} : {});
+    if (p.scroll) $("#dayv").scrollTop = p.scroll;
+  }
+  loadPeople();
+})();
+// The page stays hidden until the first day (or list) is drawn, so it opens complete.
 document.documentElement.style.visibility = "hidden";
-const t0 = Date.now(), firstPaint = setInterval(() => { if (S.day || S.days.length === 0 || Date.now() - t0 > 1500) { document.documentElement.style.visibility = ""; clearInterval(firstPaint); } }, 16);
+const t0 = Date.now(), firstPaint = setInterval(() => { if (S.day || S.mode !== "day" || S.days.length === 0 || Date.now() - t0 > 1500) { document.documentElement.style.visibility = ""; clearInterval(firstPaint); } }, 16);
 </script>
 </html>
