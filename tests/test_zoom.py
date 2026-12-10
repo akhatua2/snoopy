@@ -1,8 +1,8 @@
 """Tests for the Zoom meeting collector."""
 
+import ctypes
 import json
 import os
-import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -30,7 +30,12 @@ def test_windows_are_not_read_while_zoom_isnt_running(monkeypatch):
 
 
 def test_a_running_app_is_found_by_where_it_runs_from():
-    here = os.path.realpath(sys.executable).encode()
+    # The kernel's path for this process, not sys.executable: a framework
+    # Python (GitHub's macOS runners) starts as python3.12 and runs as
+    # .../Python.app/Contents/MacOS/Python, so the two differ.
+    buf = ctypes.create_string_buffer(zoom._PATH_MAX)
+    assert zoom._libproc.proc_pidpath(os.getpid(), buf, zoom._PATH_MAX) > 0
+    here = buf.value
     assert _app_running(here)
     assert not _app_running(b"/no-such-app-anywhere.app/")
 

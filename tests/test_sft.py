@@ -1,8 +1,17 @@
 import json
 
+import pytest
+
 from snoopy import config
 from snoopy.understand import sft
 from snoopy.understand.provider import OpenAIProvider, Usage
+
+
+@pytest.fixture(autouse=True)
+def _recording_on(monkeypatch):
+    """These tests are about what gets recorded, so recording is on whatever
+    SNOOPY_SFT says: it's off by default, and CI has no .env turning it on."""
+    monkeypatch.setattr(config, "SFT_RECORD", True)
 
 
 def _rows(root, purpose):
