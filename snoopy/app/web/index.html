@@ -785,7 +785,9 @@ $("#dayv").addEventListener("scroll", () => {
     if (d) $("#title").innerHTML = `${esc(d.name)}<span>${esc(new Date(cur + "T12:00").toLocaleDateString(undefined, {weekday: "long", day: "numeric", month: "long"}))}</span>`;
   }
 }, {passive: true});
-setInterval(() => { if (S.mode === "day" && S.day && S.day.isToday) window.snoopyRefresh(); }, 60000);
+// Closing the window only hides it, and opening it refreshes, so a hidden page
+// skips these: each one pulled in today's screenshots again (~25 MB a minute).
+setInterval(() => { if (!document.hidden && S.mode === "day" && S.day && S.day.isToday) window.snoopyRefresh(); }, 60000);
 (async () => { await loadDays(); if (S.date) go(S.date); loadPeople(); })();
 // The page stays hidden until the first day is drawn, so it opens complete.
 document.documentElement.style.visibility = "hidden";
