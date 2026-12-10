@@ -120,8 +120,7 @@ class WhatsAppCollector(BaseCollector):
         week = time.time() - 7 * 86400
         starts = sorted({float(int(v[5] // 300 * 300)) for v in (ev.values for ev in events)
                          if v[5] >= week and (v[2], v[4]) not in had})
-        self.db.executemany("UPDATE slices SET state = 'pending', next_try = 0"
-                            " WHERE start = ? AND state = 'done'", [(a,) for a in starts])
+        self.db.reread_slices(starts)
         self._set_meta(_MARK_KEY, top)
         self._set_meta(_STORE_KEY, time.time())
         log.info("[whatsapp] %d messages from the store replace %d read off the screen;"

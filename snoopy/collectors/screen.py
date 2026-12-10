@@ -283,8 +283,7 @@ class ScreenCollector(BaseCollector):
         log.debug("[screen] kept %s frame of %s (%d KB)", shot.trigger, shot.app, nbytes // 1024)
 
     def _has_slices(self) -> bool:
-        return bool(self.db.query(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slices'"))
+        return self.db.has_table("slices")
 
     def _prune(self, now: float) -> None:
         """Delete frames older than SCREEN_KEEP_DAYS, then oldest first until

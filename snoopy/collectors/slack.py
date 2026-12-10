@@ -114,8 +114,7 @@ class SlackCollector(BaseCollector):
         week = time.time() - 7 * 86400
         starts = sorted({float(int(when[i] // 300 * 300)) for i in drop + [f[2] for f in fix]
                          if when.get(i) and when[i] >= week})
-        self.db.executemany("UPDATE slices SET state = 'pending', next_try = 0"
-                            " WHERE start = ? AND state = 'done'", [(a,) for a in starts])
+        self.db.reread_slices(starts)
         self.db.executemany("INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)",
                             [(_NOISE_KEY, str(time.time()))])
         log.info("[slack] last-reply copies: %d removed, %d cleaned, %d slices to read again",

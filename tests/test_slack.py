@@ -1,14 +1,21 @@
 """Tests for the Slack message collector."""
 
 import json
+import sqlite3
 import subprocess
+import time
 from unittest.mock import MagicMock, patch
 
+from snoopy.collectors import chats
 from snoopy.collectors.slack import (
+    _BACKFILL_KEY,
+    _NOISE_KEY,
     SlackCollector,
     _fetch_messages,
     _slack_is_frontmost,
 )
+from snoopy.db import Database
+from snoopy.understand import slices
 
 
 def _make_collector():
@@ -360,3 +367,48 @@ class TestSlackCollector:
                 c.collect()
 
         assert buf.push.call_count == 2  # first focus + refocus with changed data
+
+
+class TestSetupOnAFreshDataFolder:
+    """The understand worker makes the slices table; with screen capture off
+    it never runs, so the collector's one-time cleanup must not need it."""
+
+    def _noise_rows(self, db, now):
+        """Copies stored after the backfill, which would rebuild them."""
+        db.executemany("INSERT INTO schema_meta (key, value) VALUES (?, '1')", [(_BACKFILL_KEY,)])
+        db.batch_insert("chat_messages", chats.COLUMNS, [
+            (now, "slack", "proj", "Ana", "paper accepted", now - 600, 0, "k1"),
+            (now, "slack", "proj", "Ana", "paper accepted\nLast reply 1 day ago",
+             now - 540, 0, "k2"),
+        ])
+
+    def test_starts_with_no_slices_table(self, tmp_path):
+        db = Database(path=tmp_path / "snoopy.db")
+        db.open()
+        SlackCollector(MagicMock(), db).setup()
+        assert not db.has_table("slices")
+        assert db.exists("SELECT 1 FROM schema_meta WHERE key = ?", (_NOISE_KEY,))
+        db.close()
+
+    def test_cleans_copies_with_no_slices_table(self, tmp_path):
+        db = Database(path=tmp_path / "snoopy.db")
+        db.open()
+        self._noise_rows(db, time.time())
+        SlackCollector(MagicMock(), db).setup()
+        assert db.query("SELECT text FROM chat_messages") == [("paper accepted",)]
+        db.close()
+
+    def test_slices_with_a_removed_copy_are_read_again(self, tmp_path):
+        db = Database(path=tmp_path / "snoopy.db")
+        db.open()
+        now = time.time()
+        self._noise_rows(db, now)
+        with sqlite3.connect(tmp_path / "snoopy.db") as conn:   # as the understand worker does
+            slices.ensure_schema(conn)
+        start = float(int((now - 540) // 300 * 300))
+        db.executemany("INSERT INTO slices (start, state, next_try) VALUES (?, 'done', 5)",
+                       [(start,), (start - 300,)])
+        SlackCollector(MagicMock(), db).setup()
+        assert db.query("SELECT start, state FROM slices ORDER BY start") == [
+            (start - 300, "done"), (start, "pending")]
+        db.close()
