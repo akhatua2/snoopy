@@ -9,8 +9,10 @@ keeping the DB and buffer intact so no data is lost.
 
 import logging
 import os
+import select
 import signal
 import sys
+import threading
 import time
 from logging.handlers import RotatingFileHandler
 
@@ -156,6 +158,14 @@ class Daemon:
         self.buffer: EventBuffer | None = None
         self.collectors = []
         self._running = False
+        # SIGTERM/SIGINT only set this flag and write a byte to the pipe that
+        # wakes the main loop; the loop does the shutdown. Shutting down from
+        # inside the handler could deadlock on the buffer lock if the signal
+        # landed mid-flush, and re-ran on every further signal. The handler
+        # takes no lock (an Event's set() does), so it can't block either.
+        self._stop_requested = False
+        self._wake_r, self._wake_w = os.pipe()
+        self._stopped = False
 
     def start(self) -> None:
         _setup_logging()
@@ -175,8 +185,12 @@ class Daemon:
         signal.signal(signal.SIGHUP, self._handle_reload)
 
         self._run_flush_loop()
+        self.stop()
 
     def stop(self) -> None:
+        if self._stopped:
+            return
+        self._stopped = True
         log.info("snoopy daemon shutting down")
         self._running = False
         self._stop_collectors()
@@ -241,8 +255,10 @@ class Daemon:
         last_heartbeat = time.time()
         last_health_check = 0.0
         stale_last_seen = self.db.stale_collectors()  # already warned about
-        while self._running:
-            time.sleep(BUFFER_FLUSH_INTERVAL)
+        while not self._stop_requested:
+            select.select([self._wake_r], [], [], BUFFER_FLUSH_INTERVAL)
+            if self._stop_requested:
+                break
             if self.buffer:
                 self.buffer.flush()
 
@@ -310,18 +326,45 @@ class Daemon:
             log.warning("failed to show health notification", exc_info=True)
 
     def _handle_signal(self, signum, frame) -> None:
+        if self._stop_requested:
+            log.info("received signal %d, already shutting down", signum)
+            return
         log.info("received signal %d", signum)
-        self.stop()
-        sys.exit(0)
+        self._stop_requested = True
+        os.write(self._wake_w, b"x")
 
     def _handle_reload(self, signum, frame) -> None:
         log.info("received SIGHUP — reloading")
         self.reload()
 
 
+def _exit_now(code: int = 0) -> None:
+    """Leave without waiting on other threads. By now the buffer is flushed
+    and the DB closed; a normal exit joins every non-daemon thread first, and
+    on 2026-12-09 one of them never finished, so the recorder stayed up after
+    "stopped" and ignored further SIGTERMs until it was force-killed."""
+    left = [t.name for t in threading.enumerate()
+            if t is not threading.main_thread() and t.is_alive() and not t.daemon]
+    if left:
+        log.warning("leaving without waiting for threads: %s", ", ".join(left))
+    logging.shutdown()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)
+
+
 def main() -> None:
     daemon = Daemon()
-    daemon.start()
+    try:
+        daemon.start()
+    except Exception:
+        log.exception("snoopy daemon crashed")
+        try:
+            daemon.stop()
+        except Exception:
+            log.exception("shutdown after crash failed")
+        _exit_now(1)
+    _exit_now(0)
 
 
 if __name__ == "__main__":
