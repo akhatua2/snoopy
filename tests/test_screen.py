@@ -542,3 +542,16 @@ def test_front_window_skips_other_apps_and_hidden_windows():
              _cg(3, 0, (10, 40, 800, 600), "Docs")]
     assert pick_front(infos, 7, "com.google.Chrome").wid == 3
     assert pick_front(infos[:2], 7, "com.google.Chrome") is None
+
+
+def test_browser_window_on_a_screen_above_the_laptop_is_its_front_window():
+    """A screen placed above the laptop's has negative y for all its windows;
+    those used to be skipped as toolbar strips, so its browser counted as
+    private."""
+    from snoopy.screen.privacy import BrowserWindow, pick_front
+
+    infos = [_cg(1, 0, (-600, -1855, 1600, 33)),             # a full-screen strip there
+             _cg(2, 0, (-600, -1800, 1600, 1200), "Docs")]   # the page
+    win = pick_front(infos, 7, "com.google.Chrome")
+    assert win.wid == 2
+    assert match_private(win, [BrowserWindow(False, (-600, -1800, 1600, 1200), "Docs")]) is False
