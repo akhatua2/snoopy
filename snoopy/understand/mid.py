@@ -1,11 +1,12 @@
 """Mid: what you were doing, as one continuous thread.
 
 Low says what happened in each 5 minutes. Mid groups those items, the
-stretches away from the Mac and the emails that were records (rides,
-receipts) into activities with a real start and end: "Snoopy's Low view with
-Claude Code", "Asleep", "Took a Waymo to SF", "Percy Jackson on Hulu" running
-alongside. Days don't cut anything: an activity that runs past midnight is one
-activity, and the app only uses days to jump around in the thread.
+stretches away from the Mac, the emails that were records (rides,
+receipts) and photos from the Photos library into activities with a real
+start and end: "Snoopy's Low view with Claude Code", "Asleep", "Took a Waymo
+to SF", "Percy Jackson on Hulu" running alongside. Days don't cut anything:
+an activity that runs past midnight is one activity, and the app only uses
+days to jump around in the thread.
 
 The thread is built forward in chunks. Activities that ended a while before
 the newest read slice are closed and never touched again; the ones still going
@@ -94,7 +95,9 @@ Entries:
 - I entries are items: time, apps, people, what happened, then the log lines \
 behind it (indented). Use the log lines for detail the item leaves out.
 - A entries are stretches away from the Mac, with where the Mac was.
-- M entries are emails that are records (a ride, a receipt, a booking).
+- M entries are records: emails that record something (a ride, a receipt, a \
+booking), and photos or videos from the Photos library (taken, screenshots \
+or saved from an app; when, where Photos places them, who is in them).
 - C entries are activities already written just before this. They're closed: \
 don't write them again. When something here continues one (the same show, \
 the same conversation, the same task), put that C id in its entries and keep \
@@ -140,7 +143,8 @@ mail").
 - Name away stretches from what surrounds them: the last thing before and \
 first thing after, the time of night, a ride receipt, the Mac moving. A long \
 stretch at night with nothing until morning is "Asleep". A stretch where the \
-Mac moved and a Waymo or Uber email came is that ride. Say only what the \
+Mac moved and a Waymo or Uber email came is that ride. Photos taken during \
+a stretch say where {owner} was and with whom. Say only what the \
 evidence supports; "Away from the Mac" when nothing does.
 - Use every entry exactly once.
 {carry}
@@ -168,7 +172,7 @@ class Activity:
     people: list[str] = field(default_factory=list)
     items: list[str] = field(default_factory=list)    # Low item ids
     away: list[list[float]] = field(default_factory=list)   # [start, end] stretches
-    records: list[str] = field(default_factory=list)  # email facts
+    records: list[str] = field(default_factory=list)  # email facts and photos
     start: float = 0.0
     end: float = 0.0
     minutes: float = 0.0
@@ -233,11 +237,57 @@ def _away(conn, a: float, b: float) -> list[presence.Stretch]:
 
 def _records(conn, a: float, b: float) -> list[tuple[float, str]]:
     try:
-        return list(conn.execute(
+        mail = list(conn.execute(
             "SELECT timestamp, note FROM mail_events WHERE kind = 'fact' AND note IS NOT NULL"
             " AND timestamp >= ? AND timestamp < ? ORDER BY timestamp", (a, b)))
     except sqlite3.OperationalError:
+        mail = []
+    return sorted(mail + photo_records(conn, a, b))
+
+
+def _count(n: int, one: str) -> str:
+    return f"{n} {one}" if n == 1 else f"{n} {one}s"
+
+
+def photo_records(conn, a: float, b: float) -> list[tuple[float, str]]:
+    """Photos and videos from the Photos library in [a, b), one record per
+    Photos moment and kind: when, where, with whom. Taken on the phone,
+    usually away from the Mac."""
+    try:
+        rows = conn.execute(
+            "SELECT timestamp, kind, source, moment, place, people FROM photo_events"
+            " WHERE timestamp >= ? AND timestamp < ? ORDER BY timestamp", (a, b)).fetchall()
+    except sqlite3.OperationalError:   # the Photos reader never ran
         return []
+    groups: dict[tuple, list] = {}
+    for ts, kind, source, moment, place, people in rows:
+        what = "camera" if kind in ("photo", "video") else kind
+        groups.setdefault((moment, what, source if kind == "saved" else None), []).append(
+            (ts, kind, place, people))
+    out = []
+    for (_moment, what, source), got in groups.items():
+        first, last = got[0][0], got[-1][0]
+        when = _hm(first) if last - first < 60 else f"{_hm(first)}-{_hm(last)}"
+        place = next((p for _, _, p, _ in got if p), None)
+        names = sorted({n.strip() for *_, ppl in got if ppl for n in ppl.split(",")})
+        if what == "camera":
+            photos = sum(k == "photo" for _, k, _, _ in got)
+            videos = len(got) - photos
+            text = " and ".join(x for x in (photos and _count(photos, "photo"),
+                                           videos and _count(videos, "video")) if x)
+            note = f"took {text} {when}"
+        elif what == "screenshot":
+            note = f"took {_count(len(got), 'screenshot')} on the phone {when}"
+        else:
+            n = len(got)
+            what_ = "1 photo or video" if n == 1 else f"{n} photos or videos"
+            note = f"saved {what_} from {source} {when}"
+        if place:
+            note += f" at {place}"
+        if names:
+            note += f", with {', '.join(names)}"
+        out.append((first, note))
+    return out
 
 
 def _read_until(conn, a: float) -> float:

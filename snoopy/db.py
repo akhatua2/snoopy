@@ -26,7 +26,8 @@ _VALID_TABLES = frozenset({
     "search_events", "download_events", "bookmark_events",
     "shell_events", "wifi_events",
     "clipboard_events",
-    "file_events", "claude_events", "agent_messages", "focus_events", "network_events",
+    "file_events", "claude_events", "agent_messages", "focus_events", "photo_events",
+    "network_events",
     "location_events",
     "notification_events", "audio_events", "message_events",
     "system_events", "app_events", "battery_events", "calendar_events",
@@ -39,7 +40,8 @@ _VALID_TABLES = frozenset({
 })
 
 # Tables with a unique key: a row seen again is skipped, not an error.
-_KEYED_TABLES = {"chat_messages", "git_events", "agent_messages", "focus_events"}
+_KEYED_TABLES = {"chat_messages", "git_events", "agent_messages", "focus_events",
+                 "photo_events"}
 
 _SCHEMA = """
 -- Schema version tracking
@@ -194,6 +196,24 @@ CREATE TABLE IF NOT EXISTS focus_events (
 );
 CREATE INDEX IF NOT EXISTS idx_focus_events_ts ON focus_events(timestamp);
 CREATE INDEX IF NOT EXISTS idx_focus_events_ended ON focus_events(ended);
+
+-- Photos and videos in the Photos library, from its database (no image is
+-- read). kind: photo, video, screenshot (on the phone) or saved (from another
+-- app, named in source). moment: Photos' own grouping; place: its title.
+-- people: names from the People album. key: the photo's id in Photos.
+CREATE TABLE IF NOT EXISTS photo_events (
+    id INTEGER PRIMARY KEY,
+    timestamp REAL NOT NULL,
+    kind TEXT NOT NULL,
+    source TEXT,
+    latitude REAL,
+    longitude REAL,
+    moment TEXT,
+    place TEXT,
+    people TEXT,
+    key TEXT NOT NULL UNIQUE
+);
+CREATE INDEX IF NOT EXISTS idx_photo_events_ts ON photo_events(timestamp);
 
 CREATE TABLE IF NOT EXISTS network_events (
     id INTEGER PRIMARY KEY,
