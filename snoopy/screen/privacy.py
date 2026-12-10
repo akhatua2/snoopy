@@ -116,12 +116,14 @@ BROWSERS = _CHROMIUM | _FIREFOX | _SAFARI | {_ARC}
 # the page: one parked above the screen, one a toolbar's height tall. They
 # match none of the browser's own windows, so taken as "the front window"
 # they made every full-screen page count as private.
+# They are told apart by height alone. Being above y = 0 says nothing: a
+# screen placed above the laptop's has all its windows there, and counting
+# them as strips made every browser window on it private.
 _STRIP_MAX_H = 150
 
 
 def _is_strip(rect: Rect) -> bool:
-    _, y, _, h = rect
-    return y + h <= 0 or h < _STRIP_MAX_H
+    return rect[3] < _STRIP_MAX_H
 
 
 def pick_front(infos, pid: int, bundle: str) -> Win | None:
