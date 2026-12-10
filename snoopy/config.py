@@ -43,6 +43,7 @@ SHELL_INTERVAL = 10
 CLIPBOARD_INTERVAL = 2
 CLAUDE_INTERVAL = 15
 ANTIGRAVITY_INTERVAL = 15
+FOCUS_INTERVAL = 60      # a stat of two files; each Focus carries its own times
 NETWORK_INTERVAL = 60
 FILESYSTEM_INTERVAL = 0  # FSEvents is push-based, 0 = no polling
 LOCATION_INTERVAL = 300  # 5 minutes
@@ -247,6 +248,7 @@ FS_EXCLUDED_PATTERNS = (
 # ── Claude logs ────────────────────────────────────────────────────────
 CLAUDE_PROJECTS_DIR = Path("~/.claude/projects").expanduser()
 ANTIGRAVITY_DIR = Path("~/.gemini/antigravity").expanduser()
+FOCUS_DIR = Path("~/Library/DoNotDisturb/DB").expanduser()
 CLAUDE_CONTENT_PREVIEW_LEN = 100_000
 
 # ── Filesystem watcher ─────────────────────────────────────────────────
