@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS mid_people (
     name     TEXT PRIMARY KEY,       -- as a log spells it ("Mango <3")
     same_as  TEXT NOT NULL           -- as you call them ("Mangala")
 );
+CREATE TABLE IF NOT EXISTS mid_state (k TEXT PRIMARY KEY, v REAL);
 """
 
 SCHEMA = {
@@ -471,7 +472,13 @@ def step(conn: sqlite3.Connection, provider, now: float, start_at: float | None 
     newest = max([x.end for x in open_acts] + [frontier or 0])
     # a long activity still going mustn't make each pass crawl forward
     b = min(stop, max(a + CHUNK_S, newest + CHUNK_S / 2))
-    if b - a < SLICE_S or (open_acts and b <= newest):
+    # The open tail was grouped from slices up to read_to. Its activities
+    # can end well before that (the last slices were empty), so their ends
+    # alone don't say whether anything is new: that sent the same tail to
+    # the model up to three times a pass.
+    row = conn.execute("SELECT v FROM mid_state WHERE k = 'read_to'").fetchone()
+    read_to = row[0] if row and open_acts else 0.0
+    if b - a < SLICE_S or (open_acts and b <= max(newest, read_to)):
         return 0   # nothing new since the last pass
     done_items, done_away = set(), set()
     for (d,) in conn.execute("SELECT data FROM mid_activities WHERE closed = 1 AND end > ?",
@@ -515,6 +522,7 @@ def step(conn: sqlite3.Connection, provider, now: float, start_at: float | None 
         closed = int(act.end < b - OPEN_S)
         conn.execute("INSERT INTO mid_activities (start, end, closed, data) VALUES (?, ?, ?, ?)",
                      (act.start, act.end, closed, json.dumps(asdict(act))))
+    conn.execute("INSERT OR REPLACE INTO mid_state (k, v) VALUES ('read_to', ?)", (b,))
     conn.commit()
     return len(acts)
 
@@ -606,6 +614,7 @@ def rebuild(db: str, provider, a: float, b: float, workers: int = 48) -> int:
     for act in acts:
         conn.execute("INSERT INTO mid_activities (start, end, closed, data) VALUES (?, ?, ?, ?)",
                      (act.start, act.end, int(act.end < b - OPEN_S), json.dumps(asdict(act))))
+    conn.execute("INSERT OR REPLACE INTO mid_state (k, v) VALUES ('read_to', ?)", (b,))
     conn.commit()
     return len(chunks)
 
