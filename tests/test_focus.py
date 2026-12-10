@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import time
 
 import pytest
 
@@ -43,6 +44,16 @@ def write(folder, on=(), off=(), names=NAMES):
         "data": [{"modeConfigurations": {m: {"mode": {"name": n, "modeIdentifier": m}}
                                          for m, n in names.items()}}],
         "header": {"version": 2}}))
+
+
+@pytest.fixture(autouse=True)
+def pacific(monkeypatch):
+    """The expected clock times are Pacific; CI runs in UTC."""
+    monkeypatch.setenv("TZ", "America/Los_Angeles")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
 
 
 @pytest.fixture
