@@ -26,7 +26,7 @@ _VALID_TABLES = frozenset({
     "search_events", "download_events", "bookmark_events",
     "shell_events", "wifi_events",
     "clipboard_events",
-    "file_events", "claude_events", "agent_messages", "network_events", "location_events",
+    "file_events", "claude_events", "agent_messages", "focus_events", "network_events", "location_events",
     "notification_events", "audio_events", "message_events",
     "system_events", "app_events", "battery_events", "calendar_events",
     "calendar_changes", "oura_daily", "mail_events", "mail_changes", "note_events",
@@ -38,7 +38,7 @@ _VALID_TABLES = frozenset({
 })
 
 # Tables with a unique key: a row seen again is skipped, not an error.
-_KEYED_TABLES = {"chat_messages", "git_events", "agent_messages"}
+_KEYED_TABLES = {"chat_messages", "git_events", "agent_messages", "focus_events"}
 
 _SCHEMA = """
 -- Schema version tracking
@@ -175,6 +175,24 @@ CREATE TABLE IF NOT EXISTS agent_messages (
     key TEXT NOT NULL UNIQUE
 );
 CREATE INDEX IF NOT EXISTS idx_agent_messages_ts ON agent_messages(timestamp);
+
+-- Focus modes (Sleep, Driving, Work…) from macOS's synced Focus files, one row
+-- per session. timestamp: when it turned on. ended: when it turned off (NULL
+-- while on). device: the device that turned it on, NULL for this Mac.
+CREATE TABLE IF NOT EXISTS focus_events (
+    id INTEGER PRIMARY KEY,
+    timestamp REAL NOT NULL,
+    ended REAL,
+    mode_id TEXT NOT NULL,
+    mode TEXT,
+    source TEXT,
+    device TEXT,
+    reason TEXT,
+    end_reason TEXT,
+    key TEXT NOT NULL UNIQUE
+);
+CREATE INDEX IF NOT EXISTS idx_focus_events_ts ON focus_events(timestamp);
+CREATE INDEX IF NOT EXISTS idx_focus_events_ended ON focus_events(ended);
 
 CREATE TABLE IF NOT EXISTS network_events (
     id INTEGER PRIMARY KEY,

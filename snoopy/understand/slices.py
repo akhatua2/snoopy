@@ -209,7 +209,7 @@ Logs:
 {ctx_logs}
 
 == THIS SLICE: {span} ==
-Presence: {presence}
+Presence: {presence}{focus}
 Screenshots:{shots}
 Logs:
 {logs}"""
@@ -747,6 +747,36 @@ def timeline(conn: sqlite3.Connection, a: float, b: float,
     return ev
 
 
+_FOCUS_HOW = {"user-action": "by hand", "schedule": "on a schedule",
+              "system-state": "automatically"}
+
+
+def _focus_who(device: str | None, reason: str | None) -> str:
+    how = _FOCUS_HOW.get(reason or "")
+    who = "set on this Mac" if device is None else "set from another device"
+    return f"{who}, {how}" if how else who
+
+
+def focus_note(conn: sqlite3.Connection, a: float, b: float) -> str:
+    """macOS Focus modes (Sleep, Driving, Work…) around [a, b): one on as the
+    slice starts, and any turned on or off in it. Context for the reader, not
+    events of their own, so a slice with only these stays empty."""
+    bits = []
+    for ts, ended, mode, device, reason in _rows(
+            conn, "SELECT timestamp, ended, mode, device, reason FROM focus_events"
+                  " WHERE timestamp < ? AND (ended IS NULL OR ended >= ?) ORDER BY timestamp",
+            (b, a)):
+        if ts < a:
+            since = _hm(ts) if dt.date.fromtimestamp(ts) == dt.date.fromtimestamp(a) \
+                else time.strftime("%b %-d %H:%M", time.localtime(ts))
+            bits.append(f"{mode} Focus on since {since} ({_focus_who(device, reason)})")
+        else:
+            bits.append(f"{_fmt(ts)} {mode} Focus turned on ({_focus_who(device, reason)})")
+        if ended is not None and ended < b:
+            bits.append(f"{_fmt(ended)} {mode} Focus turned off")
+    return "; ".join(bits)
+
+
 def frames(conn: sqlite3.Connection, a: float, b: float) -> list[tuple]:
     """(id, timestamp, app, title, path) of the stored screenshots in [a, b)."""
     return _rows(conn, "SELECT id, timestamp, app_name, window_title, path FROM screen_frames"
@@ -796,6 +826,7 @@ def build(conn: sqlite3.Connection, a: float, prev: list[Item], load_image,
     prompt = PROMPT.format(
         owner=journal._owner(), span=f"{_hm(a)}–{_hm(b)}", prev=prev_txt,
         presence=(pres or presence.measure(conn, a)).line(),
+        focus=f"\nFocus: {f}" if (f := focus_note(conn, a, b)) else "",
         ctx_shots=ctx_shots or " none", ctx_logs=ctx_logs or "  none",
         shots=shots or " none",
         logs="\n".join(f"  L{i} {_fmt(ts)} {t}" for i, (ts, t) in enumerate(logs, 1))

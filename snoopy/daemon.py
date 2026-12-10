@@ -27,6 +27,7 @@ from snoopy.collectors.clipboard import ClipboardCollector
 from snoopy.collectors.discord import DiscordCollector
 from snoopy.collectors.dock import DockCollector
 from snoopy.collectors.filesystem import FilesystemCollector
+from snoopy.collectors.focus import FocusCollector
 from snoopy.collectors.git import GitCollector
 from snoopy.collectors.location import LocationCollector
 from snoopy.collectors.mail import MailCollector
@@ -68,6 +69,7 @@ ALL_COLLECTORS = [
     ShellCollector,
     ClaudeCollector,
     AntigravityCollector,
+    FocusCollector,
     ClipboardCollector,
     NetworkCollector,
     FilesystemCollector,
