@@ -786,6 +786,19 @@ class Database:
         with self._lock:
             return conn.execute(sql, params).fetchone() is not None
 
+    def has_table(self, name: str) -> bool:
+        """True if the table exists; some, like slices, appear only once a
+        worker that owns them has run."""
+        return self.exists("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                           (name,))
+
+    def reread_slices(self, starts: list[float]) -> None:
+        """Mark the done Low slices starting at ``starts`` to be read again.
+        No slices table yet means none were read, so there is nothing to do."""
+        if starts and self.has_table("slices"):
+            self.executemany("UPDATE slices SET state = 'pending', next_try = 0"
+                             " WHERE start = ? AND state = 'done'", [(a,) for a in starts])
+
     def set_watermark(self, collector_name: str, watermark: str, run_ts: float) -> None:
         """Upsert the watermark for a collector."""
         conn = self._ensure_conn()
