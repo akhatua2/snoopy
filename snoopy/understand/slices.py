@@ -53,6 +53,7 @@ WORLD_RETRY_S = 5 * 60    # how often to look again while the model is unreachab
 LOG_KEEP = 400            # characters kept of each log line an item cites
 TAB_CARRY_S = 3600        # how far back to look for the tab open when a slice starts
 LINK_S = 30 * 60          # a page opened this soon after a link came in a chat came from it
+_AGENT_APPS = {"antigravity": "Antigravity"}   # agent_messages.app -> its name
 CLAUDE_CARRY_S = 2 * 3600  # how far back to look for the Claude Code exchange on screen
 MAX_PAGES = 3             # page texts passed on per slice, the latest looked at
 LEADUP_S = 6 * 3600       # when you send a message, what came before it in that chat…
@@ -85,8 +86,9 @@ LOCAL_REMINDER = """
 == MOST IMPORTANT ==
 - 1 to 4 items, never more than 5. Steps of the same task are ONE item \
 (asking Claude Code for a fix, checking it, asking again is one item).
-- Claude Code's replies are what Claude said or did, never what {owner} did. \
-Write "had Claude Code ..." or "asked Claude Code ...". Never copy a reply.
+- Claude Code's and Antigravity's replies are what the agent said or did, never \
+what {owner} did. Write "had Claude Code ..." or "asked Antigravity ...". Never \
+copy a reply.
 - Say only what the cited lines or screenshots show. If unsure, say less.
 - Start each text with a verb ("Watched", "Read", "Asked"), never with a name.
 - Write each item once, then stop."""
@@ -681,6 +683,16 @@ def timeline(conn: sqlite3.Connection, a: float, b: float,
         elif n_asst < 4:
             n_asst += 1
             ev.append((ts, f"Claude Code replied [{proj}]: {_clip(text, 160)}"))
+    n_agent = 0
+    for ts, app, chat, role, text in _rows(
+            conn, "SELECT timestamp, app, chat, role, text FROM agent_messages"
+                  " WHERE timestamp >= ? AND timestamp < ? ORDER BY timestamp", (a, b)):
+        who, chat = _AGENT_APPS.get(app, app), _clip(chat, 60) or "untitled"
+        if role == "user":
+            ev.append((ts, f"{owner} typed to {who} [{chat}]: {_clip(text, 300)}"))
+        elif n_agent < 4:
+            n_agent += 1
+            ev.append((ts, f"{who} replied [{chat}]: {_clip(text, 160)}"))
     if not any("Claude Code" in t for _, t in ev) and _claude_in_front(ev):
         last = _rows(conn, "SELECT timestamp, content_preview, cwd, project_path"
                            " FROM claude_events"

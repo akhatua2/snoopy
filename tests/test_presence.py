@@ -67,6 +67,13 @@ def test_prompts_count_even_without_keys(conn):
     assert not presence.measure(conn, at(17, 10)).off_mac   # dictated
 
 
+def test_a_prompt_to_antigravity_counts_like_one_to_claude_code(conn):
+    conn.execute("INSERT INTO agent_messages (timestamp, app, chat_id, role, text, key)"
+                 " VALUES (?, 'antigravity', 'c', 'user', 'hi', 'k')", (at(17, 11),))
+    p = presence.measure(conn, at(17, 10))
+    assert p.prompts == 1 and not p.off_mac
+
+
 def test_stretches_asleep_travelling_away(conn):
     fix(conn, at(1, 45), HOME, "Santa Clara")
     fix(conn, at(8, 28), HOME, "Santa Clara")

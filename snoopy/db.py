@@ -26,7 +26,7 @@ _VALID_TABLES = frozenset({
     "search_events", "download_events", "bookmark_events",
     "shell_events", "wifi_events",
     "clipboard_events",
-    "file_events", "claude_events", "network_events", "location_events",
+    "file_events", "claude_events", "agent_messages", "network_events", "location_events",
     "notification_events", "audio_events", "message_events",
     "system_events", "app_events", "battery_events", "calendar_events",
     "calendar_changes", "oura_daily", "mail_events", "mail_changes", "note_events",
@@ -38,7 +38,7 @@ _VALID_TABLES = frozenset({
 })
 
 # Tables with a unique key: a row seen again is skipped, not an error.
-_KEYED_TABLES = {"chat_messages", "git_events"}
+_KEYED_TABLES = {"chat_messages", "git_events", "agent_messages"}
 
 _SCHEMA = """
 -- Schema version tracking
@@ -160,6 +160,21 @@ CREATE TABLE IF NOT EXISTS claude_sessions (
     first_ts REAL,
     last_ts REAL
 );
+
+-- Messages from coding agents' own chat logs (Antigravity), each stored once.
+-- timestamp: when the agent recorded the step. role: 'user' (you) or 'agent'.
+-- key: app, chat and step, so reading a chat again adds only what's new.
+CREATE TABLE IF NOT EXISTS agent_messages (
+    id INTEGER PRIMARY KEY,
+    timestamp REAL NOT NULL,
+    app TEXT NOT NULL,
+    chat_id TEXT NOT NULL,
+    chat TEXT,
+    role TEXT NOT NULL,
+    text TEXT,
+    key TEXT NOT NULL UNIQUE
+);
+CREATE INDEX IF NOT EXISTS idx_agent_messages_ts ON agent_messages(timestamp);
 
 CREATE TABLE IF NOT EXISTS network_events (
     id INTEGER PRIMARY KEY,

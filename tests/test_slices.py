@@ -279,3 +279,16 @@ def test_whatsapp_reply_with_whatsapp_closed_is_from_another_device(conn):
     lines = [t for _, t in slices.timeline(conn, T0, T0 + 600)]
     assert any("another device" in t and "on my way" in t for t in lines)
     assert not any("another device" in t and "typed here" in t for t in lines)
+
+
+def test_antigravity_chats_read_like_claude_code(conn):
+    rows = [(T0 + 10, "user", "read the brief and audit snoopy")]
+    rows += [(T0 + 20 + i, "agent", f"step {i} of the audit") for i in range(6)]
+    conn.executemany("INSERT INTO agent_messages (timestamp, app, chat_id, chat, role, text, key)"
+                     " VALUES (?, 'antigravity', 'c1', 'Read Neon High Brief', ?, ?, ?)",
+                     [(ts, role, text, f"k{ts}") for ts, role, text in rows])
+    lines = [t for _, t in slices.timeline(conn, T0, T0 + 300)]
+    said = "Arpan typed to Antigravity [Read Neon High Brief]: read the brief and audit snoopy"
+    assert said in lines
+    replies = [t for t in lines if t.startswith("Antigravity replied [Read Neon High Brief]: ")]
+    assert len(replies) == 4   # like Claude Code's: the gist, not the whole exchange
