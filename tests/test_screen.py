@@ -550,7 +550,9 @@ def test_window_on_a_screen_above_the_laptop_gets_that_screens_name():
     from snoopy.collectors.window import display_of
     screens = [("Built-in Retina Display", 0, 0, 1512, 982),
                ("DELL P3225QE", -789, -1890, 3360, 1890)]
-    assert display_of({"X": 100, "Y": -1500, "Width": 1200, "Height": 900}, screens) == "DELL P3225QE"
-    assert display_of({"X": 100, "Y": 100, "Width": 800, "Height": 600}, screens) == "Built-in Retina Display"
+    above = {"X": 100, "Y": -1500, "Width": 1200, "Height": 900}
+    laptop = {"X": 100, "Y": 100, "Width": 800, "Height": 600}
+    assert display_of(above, screens) == "DELL P3225QE"
+    assert display_of(laptop, screens) == "Built-in Retina Display"
     assert display_of({"X": 5000, "Y": 100, "Width": 10, "Height": 10}, screens) == ""
     assert display_of({}, screens) == ""
