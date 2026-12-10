@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import time
 
 import pytest
 
@@ -12,6 +13,17 @@ from snoopy.db import Database
 from snoopy.understand import slices
 
 T = 1_796_803_200   # 2026-12-09 00:00:00 PST
+
+
+@pytest.fixture(autouse=True)
+def pacific(monkeypatch):
+    """Low's lines show local clock times; pin the zone T is written in, so
+    the tests pass on a machine in any zone (CI runs in UTC)."""
+    monkeypatch.setenv("TZ", "America/Los_Angeles")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
 PHONE = "ABE5E303-D257-4772-B3CC-995AC44C621E"
 NAMES = {"com.apple.sleep.sleep-mode": "Sleep", "com.apple.donotdisturb.mode.driving": "Driving",
          "com.apple.focus.work": "Work", "com.apple.donotdisturb.mode.default": "Do Not Disturb"}
