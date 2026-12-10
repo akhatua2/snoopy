@@ -71,9 +71,10 @@ def _session(a: dict, names: dict[str, str], ended: dict | None) -> tuple:
 def sessions(assertions: dict, names: dict[str, str]) -> list[tuple]:
     """focus_events rows for every Focus in the file, on now or ended."""
     store = assertions["data"][0]
-    rows = [_session(a, names, None) for a in store["storeAssertionRecords"]]
+    # macOS leaves a list out when it's empty: no Focus on now, or none ended yet.
+    rows = [_session(a, names, None) for a in store.get("storeAssertionRecords", [])]
     rows += [_session(r["invalidationAssertion"], names, r)
-             for r in store["storeInvalidationRecords"]]
+             for r in store.get("storeInvalidationRecords", [])]
     return rows
 
 

@@ -182,3 +182,18 @@ def test_focus_alone_does_not_make_a_slice_active(db, folder):
         assert slices.has_activity(conn, T, T + slices.SLICE_S) == (0, 0)
     finally:
         conn.close()
+
+
+def test_no_focus_on_now_is_not_a_format_change(db, folder):
+    """macOS leaves storeAssertionRecords out of the file while no Focus is
+    on; that read as a changed format and the panel said Focus wasn't
+    recording."""
+    work = assertion("W", "com.apple.focus.work", T + 61479)
+    write(folder, off=[ended(work, T + 72000)])
+    store = json.loads((folder / "Assertions.json").read_text())
+    del store["data"][0]["storeAssertionRecords"]
+    (folder / "Assertions.json").write_text(json.dumps(store))
+    c = collector(db)
+    c.collect()
+    assert c._take_cycle_error() is None
+    assert [r[-1] for r in rows(db)] == ["W"]
