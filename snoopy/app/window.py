@@ -162,15 +162,31 @@ class _Bridge(NSObject):
         raise ValueError(f"unknown request {op}")
 
 
+def resume_script(place: str | None) -> str | None:
+    """The script that tells a new page where you were (the page's own
+    snoopyPlace() output), or None if there's nothing usable to hand back."""
+    try:
+        p = json.loads(place) if place else None
+    except ValueError:
+        return None
+    if not isinstance(p, dict):
+        return None
+    return f"window.snoopyResume = {json.dumps(p)};"
+
+
 class SnoopyWindow(NSObject):
-    """One window, created on first open and reused after."""
+    """The window, built when opened. Closed, it lets go of its web view,
+    whose page process otherwise stayed at 65 MB and grew with each open.
+    It keeps only where you were, for the next open."""
 
     def init(self):
         self = objc.super(SnoopyWindow, self).init()
         if self is None:
             return None
         self.window = None
+        self.web = None
         self.bridge = None
+        self.place = None   # the page's last snoopyPlace(), JSON
         return self
 
     def show(self):
@@ -209,6 +225,9 @@ class SnoopyWindow(NSObject):
 
         cfg = WebKit.WKWebViewConfiguration.alloc().init()
         ucc = WebKit.WKUserContentController.alloc().init()
+        if (resume := resume_script(self.place)) is not None:
+            ucc.addUserScript_(WebKit.WKUserScript.alloc().initWithSource_injectionTime_forMainFrameOnly_(
+                resume, WebKit.WKUserScriptInjectionTimeAtDocumentStart, True))
         cfg.setUserContentController_(ucc)
         web = WebKit.WKWebView.alloc().initWithFrame_configuration_(
             ((0, 0), _SIZE), cfg)
@@ -224,6 +243,27 @@ class SnoopyWindow(NSObject):
 
     def windowWillClose_(self, _note):
         AppKit.NSApp.setActivationPolicy_(AppKit.NSApplicationActivationPolicyAccessory)
+
+        def got(place, _error):
+            if isinstance(place, str) and place:
+                self.place = place
+            self._release()
+
+        self.web.evaluateJavaScript_completionHandler_(
+            "window.snoopyPlace && window.snoopyPlace()", got)
+
+    @objc.python_method
+    def _release(self):
+        """Let go of the page once the window is closed. Opened again before
+        the page answered, it stays."""
+        if self.window is None or self.window.isVisible():
+            return
+        web = self.web
+        web.configuration().userContentController().removeScriptMessageHandlerForName_("snoopy")
+        web.stopLoading()
+        self.window.setDelegate_(None)
+        self.window.setContentView_(None)
+        self.window = self.web = self.bridge = None
 
 
 def _ensure_menu() -> None:
