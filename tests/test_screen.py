@@ -542,3 +542,15 @@ def test_front_window_skips_other_apps_and_hidden_windows():
              _cg(3, 0, (10, 40, 800, 600), "Docs")]
     assert pick_front(infos, 7, "com.google.Chrome").wid == 3
     assert pick_front(infos[:2], 7, "com.google.Chrome") is None
+
+
+def test_window_on_a_screen_above_the_laptop_gets_that_screens_name():
+    # Window bounds and screen bounds both measured from the main screen's
+    # top-left, y downward: a screen above the laptop has negative y.
+    from snoopy.collectors.window import display_of
+    screens = [("Built-in Retina Display", 0, 0, 1512, 982),
+               ("DELL P3225QE", -789, -1890, 3360, 1890)]
+    assert display_of({"X": 100, "Y": -1500, "Width": 1200, "Height": 900}, screens) == "DELL P3225QE"
+    assert display_of({"X": 100, "Y": 100, "Width": 800, "Height": 600}, screens) == "Built-in Retina Display"
+    assert display_of({"X": 5000, "Y": 100, "Width": 10, "Height": 10}, screens) == ""
+    assert display_of({}, screens) == ""

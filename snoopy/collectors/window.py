@@ -178,23 +178,38 @@ def _get_mouse_idle() -> float:
     )
 
 
-def _get_display_for_window(bounds: dict) -> str:
-    """Determine which display a window is on based on its position."""
+def _screens() -> list[tuple[str, float, float, float, float]]:
+    """Each screen's name and bounds, measured like window bounds are: from
+    the top-left of the main screen, y growing downward. NSScreen frames
+    grow upward from the bottom instead, so they matched only screens level
+    with the main one; a screen above or below got no window rows at all."""
+    out = []
+    for screen in NSScreen.screens():
+        did = screen.deviceDescription().get("NSScreenNumber")
+        if did is None:
+            continue
+        b = Quartz.CGDisplayBounds(int(did))
+        name = screen.localizedName()
+        out.append((str(name) if name else "unknown",
+                    b.origin.x, b.origin.y, b.size.width, b.size.height))
+    return out
+
+
+def display_of(bounds: dict, screens: list[tuple[str, float, float, float, float]]) -> str:
+    """The screen holding the middle of a window, or "" when none does."""
     if not bounds:
         return ""
-    win_x = bounds.get("X", 0)
-    win_y = bounds.get("Y", 0)
-    win_cx = win_x + bounds.get("Width", 0) / 2
-    win_cy = win_y + bounds.get("Height", 0) / 2
-
-    for screen in NSScreen.screens():
-        frame = screen.frame()
-        sx, sy = frame.origin.x, frame.origin.y
-        sw, sh = frame.size.width, frame.size.height
-        if sx <= win_cx <= sx + sw and sy <= win_cy <= sy + sh:
-            name = screen.localizedName()
-            return str(name) if name else "unknown"
+    cx = bounds.get("X", 0) + bounds.get("Width", 0) / 2
+    cy = bounds.get("Y", 0) + bounds.get("Height", 0) / 2
+    for name, x, y, w, h in screens:
+        if x <= cx <= x + w and y <= cy <= y + h:
+            return name
     return ""
+
+
+def _get_display_for_window(bounds: dict) -> str:
+    """Determine which display a window is on based on its position."""
+    return display_of(bounds, _screens()) if bounds else ""
 
 
 class WindowCollector(BaseCollector):
