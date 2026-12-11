@@ -31,6 +31,7 @@ from snoopy.collectors.system import _input_idle_s, _is_screen_locked, display_a
 from snoopy.screen import sck, streaming
 from snoopy.screen.policy import Policy
 from snoopy.screen.privacy import PrivateWindows, Rect, Win, hidden_rects, intersect, paint
+from snoopy.senses import screen_on
 
 log = logging.getLogger(__name__)
 
@@ -100,7 +101,7 @@ class ScreenCollector(BaseCollector):
             self._next_prune = now + 3600
             self._prune(now)
 
-        if _is_screen_locked() or display_asleep():
+        if not screen_on() or _is_screen_locked() or display_asleep():
             self._policy.away()
             self._leave = None
             return

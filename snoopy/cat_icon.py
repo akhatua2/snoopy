@@ -20,7 +20,7 @@ States:
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 IDLE, PEEK, WAKE, SHOT, THINK, SLEEP, ALERT = (
     "idle", "peek", "wake", "shot", "think", "sleep", "alert"
@@ -400,9 +400,19 @@ def render_knob(p: Pose, diameter: float):
         xf.concat()
         _color(_INK).set()
         AppKit.NSRectFill(((0, 0), (512, 512)))
-        _draw(p, mono=False, tile=False)
+        # The whole cat moves, cream below included, so sinking slides it out
+        # through the bottom of the circle and jumping lifts it in one piece.
+        xf2 = AppKit.NSAffineTransform.transform()
+        xf2.translateXBy_yBy_(0, p.head_dy)
+        xf2.concat()
+        # Cream under the head and again over its cut edge, so no ink shows
+        # through where the two soft edges share a pixel.
+        base = ((0, _CLIP_BOTTOM - 2), (512, 512))
         _color(_CREAM).set()
-        AppKit.NSRectFill(((0, _CLIP_BOTTOM - 2), (512, 512 - _CLIP_BOTTOM + 2)))
+        AppKit.NSRectFill(((0, _CLIP_BOTTOM - 24), (512, 512)))  # hidden by the head
+        _draw(replace(p, head_dy=0.0), mono=False, tile=False)
+        _color(_CREAM).set()
+        AppKit.NSRectFill(base)
         return True
 
     return AppKit.NSImage.imageWithSize_flipped_drawingHandler_(

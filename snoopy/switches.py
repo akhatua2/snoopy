@@ -1,9 +1,10 @@
-"""The two switches on the panel's Today line: Snoopy and the camera.
+"""The panel's switches.
 
-Each is a 40 x 24 track with a round knob that springs across. Snoopy's knob
-is the cat itself: it falls asleep when switched off and wakes when switched
-on. The camera's knob shows a camera that gets a line drawn through it when
-off. On is a white track; off is a faint one with the knob dimmed.
+Snoopy's switch sits on the Today line: a glass track holding what Snoopy can
+see (the screen, and the camera once it's allowed) and a round knob that is
+the cat itself. Tap a sense to mute it; tap the cat to turn Snoopy off, and it
+falls asleep while the senses fold away. The knob springs across; the cat
+wakes when switched back on. ChoiceToggle is the setup checklist's pill.
 """
 
 from __future__ import annotations
@@ -21,7 +22,9 @@ W, H = 40.0, 24.0
 R = 10.0          # knob radius
 SLIDE_S = 0.55    # the knob's spring across
 FADE_S = 0.3      # the track's colour change
-DROWSE_S = 1.1    # the cat's eyes closing, before it sleeps
+DROWSE_S = 0.7    # the cat shutting its eyes and sinking, when Snoopy turns off
+POP_S = 0.6       # and peeking back up, when it turns on
+ASLEEP_DY = 175.0  # how far it sinks: only its ear tips show
 
 _OFF = (235, 235, 245, 0.13)
 _ON = (242, 238, 227, 0.92)   # the cat's cream
@@ -49,14 +52,20 @@ def smooth(x: float) -> float:
 
 
 def cat_pose(on: bool, t: float) -> cat_icon.Pose:
-    """The knob cat, `t` seconds after the switch was turned on or off."""
+    """The knob cat, `t` seconds after Snoopy was turned on or off. Off, it
+    shuts its eyes and sinks down to its ear tips; on, it peeks back up."""
     if on:
-        return cat_icon.pose(cat_icon.WAKE, t)
+        if t >= POP_S:
+            return cat_icon.pose(cat_icon.IDLE, t - POP_S)
+        k = t / POP_S
+        return cat_icon.Pose(head_dy=ASLEEP_DY * (1 - cat_icon._ease_out_back(k)),
+                             blink=min(1.0, 0.1 + 1.5 * k), eyes_closed=k < 0.25)
     if t < DROWSE_S:
         k = smooth(t / DROWSE_S)
-        return cat_icon.Pose(blink=1 - 0.9 * k) if k < 0.9 else cat_icon.Pose(eyes_closed=True)
-    # Asleep and breathing; its z's are too small to read in a knob.
-    return replace(cat_icon.pose(cat_icon.SLEEP, t - DROWSE_S), zs=())
+        return cat_icon.Pose(head_dy=ASLEEP_DY * k, eyes_closed=k > 0.3, blink=1 - k)
+    # Asleep below the edge, breathing; its z's are too small to read here.
+    p = cat_icon.pose(cat_icon.SLEEP, t - DROWSE_S)
+    return replace(p, head_dy=ASLEEP_DY + p.head_dy, zs=())
 
 
 def _rgb(c, a=1.0):
@@ -66,124 +75,6 @@ def _rgb(c, a=1.0):
 def _fill_round(x, y, w, h, r, color):
     color.set()
     AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(((x, y), (w, h)), r, r).fill()
-
-
-def camera_knob(off: float):
-    """NSImage of the camera knob; `off` from 0 to 1 draws the line through it."""
-    d = 2 * R
-
-    def handler(_rect):
-        xf = AppKit.NSAffineTransform.transform()
-        xf.translateXBy_yBy_(R, R)
-        xf.concat()
-        _rgb(_INK).set()
-        AppKit.NSBezierPath.bezierPathWithOvalInRect_(((-R, -R), (d, d))).fill()
-        cream, ink = _rgb(_CREAM), _rgb(_INK)
-        _fill_round(-5.6, -3.2, 11.2, 7.6, 1.8, cream)    # body
-        _fill_round(-2.2, -4.8, 4.4, 2.4, 0.9, cream)     # the bump on top
-        _fill_round(-2.3, -1.7, 4.6, 4.6, 2.3, ink)       # lens
-        _fill_round(-1.2, -0.6, 2.4, 2.4, 1.2, cream)
-        if off > 0.01:
-            line = AppKit.NSBezierPath.bezierPath()
-            line.moveToPoint_((-6, -5.5))
-            line.lineToPoint_((-6 + 12 * off, -5.5 + 11.5 * off))
-            line.setLineCapStyle_(AppKit.NSLineCapStyleRound)
-            for color, width in ((ink, 3.0), (cream, 1.3)):
-                color.set()
-                line.setLineWidth_(width)
-                line.stroke()
-        return True
-
-    return AppKit.NSImage.imageWithSize_flipped_drawingHandler_((d, d), True, handler)
-
-
-class KnobSwitch(AppKit.NSView):
-    """An on/off switch whose knob is drawn by `knob(on, t, off)`: `t` is the
-    seconds since it last changed and `off` how far it has faded to off."""
-
-    def initWithOrigin_knob_tip_(self, origin, knob, tip):
-        self = objc.super(KnobSwitch, self).initWithFrame_((origin, (W, H)))
-        if self is None:
-            return None
-        self.knob = knob
-        self.on = True
-        self.enabled = True
-        self.changed = -99.0
-        self.on_click = None
-        self._fast = None
-        self.setToolTip_(tip)
-        return self
-
-    def isFlipped(self):
-        return True
-
-    def acceptsFirstMouse_(self, _event):
-        return True
-
-    @objc.python_method
-    def set_on(self, on: bool, animate: bool = True):
-        if on == self.on:
-            return
-        self.on = on
-        self.changed = time.monotonic() if animate else -99.0
-        self.setNeedsDisplay_(True)
-        if animate and self._fast is None:
-            # The slide is faster than the panel's 12 fps clock, so it gets
-            # its own 60 fps timer until it settles.
-            every = AppKit.NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_
-            self._fast = every(1.0 / 60, self, "frame:", None, True)
-
-    @objc.python_method
-    def set_enabled(self, enabled: bool):
-        if enabled != self.enabled:
-            self.enabled = enabled
-            self.window() and self.window().invalidateCursorRectsForView_(self)
-
-    def frame_(self, timer):
-        self.setNeedsDisplay_(True)
-        if time.monotonic() - self.changed > SLIDE_S:
-            timer.invalidate()
-            self._fast = None
-
-    def resetCursorRects(self):
-        if self.enabled:
-            self.addCursorRect_cursor_(self.bounds(), AppKit.NSCursor.pointingHandCursor())
-
-    def mouseDown_(self, _event):
-        if self.enabled and self.on_click:
-            self.on_click(not self.on)
-
-    def drawRect_(self, _rect):
-        t = time.monotonic() - self.changed
-        slide, fade = spring(t / SLIDE_S), ease(t / FADE_S)
-        pos = slide if self.on else 1 - slide
-        lit = fade if self.on else 1 - fade
-        # Track: faint grey off, cream-white on.
-        c = [a + (b - a) * lit for a, b in zip(_OFF, _ON)]
-        _fill_round(0, 0, W, H, H / 2, _rgb(c[:3], c[3]))
-        # Knob, with its shadow, dimmed as a whole when off.
-        cx = 2 + R + (W - 4 - 2 * R) * pos
-        image = self.knob(self.on, t, 1 - lit)
-        AppKit.NSGraphicsContext.saveGraphicsState()
-        shadow = AppKit.NSShadow.alloc().init()
-        shadow.setShadowColor_(AppKit.NSColor.colorWithWhite_alpha_(0, 0.35))
-        shadow.setShadowBlurRadius_(3)
-        shadow.setShadowOffset_((0, -1))
-        shadow.set()
-        image.drawInRect_fromRect_operation_fraction_respectFlipped_hints_(
-            ((cx - R, H / 2 - R), (2 * R, 2 * R)), AppKit.NSZeroRect,
-            AppKit.NSCompositingOperationSourceOver, 0.5 + 0.5 * lit, True, None)
-        AppKit.NSGraphicsContext.restoreGraphicsState()
-
-
-def snoopy_switch(origin) -> KnobSwitch:
-    return KnobSwitch.alloc().initWithOrigin_knob_tip_(
-        origin, lambda on, t, _off: cat_icon.render_knob(cat_pose(on, t), 2 * R), "Snoopy")
-
-
-def camera_switch(origin) -> KnobSwitch:
-    return KnobSwitch.alloc().initWithOrigin_knob_tip_(
-        origin, lambda _on, _t, off: camera_knob(off), "Camera")
 
 
 class ChoiceToggle(AppKit.NSView):
@@ -273,3 +164,233 @@ class ChoiceToggle(AppKit.NSView):
                         AppKit.NSForegroundColorAttributeName: colour})
             tw, th = text.size()
             text.drawAtPoint_((2 + i * self.SEG_W + (self.SEG_W - tw) / 2, (h - th) / 2))
+
+
+DUCK = 95.0       # head_dy of the menu-bar cat down to its ear tips: not looking
+DUCK_S = 0.45     # ducking down, or popping back up
+BUTTON_DUCK = 82.0  # the same in the cat's round button, where a bit more head reads
+_MUTE = (0xE5, 0x67, 0x5A)  # a muted sense's red, like a call's muted mic
+
+
+def duck_pose(base: cat_icon.Pose, ducked: bool, t: float, depth: float = DUCK) -> cat_icon.Pose:
+    """`base` lowered to its ear tips while not looking, `t` seconds after it
+    ducked or came back up; it pops up with the same overshoot as its peek."""
+    k = min(1.0, max(0.0, t / DUCK_S))
+    if ducked:
+        dy = depth * ease(k)
+    else:
+        dy = depth * (1 - cat_icon._ease_out_back(k)) if k < 1 else 0.0
+    return replace(base, head_dy=base.head_dy + dy)
+
+
+def sense_glyph(kind: str, cx: float, cy: float, muted: float, alpha: float) -> None:
+    """The screen or camera, drawn in cream lines on the glass track; `muted`
+    from 0 to 1 draws the line through it."""
+    cream = _rgb(_CREAM, alpha)
+    xf = AppKit.NSAffineTransform.transform()
+    xf.translateXBy_yBy_(cx, cy)
+    xf.concat()
+    cream.set()
+    if kind == "screen":
+        body = AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
+            ((-5.6, -4.4), (11.2, 7.6)), 1.6, 1.6)
+        body.setLineWidth_(1.4)
+        body.stroke()
+        _fill_round(-0.7, 3.2, 1.4, 2.0, 0.3, cream)
+        _fill_round(-3.0, 4.9, 6.0, 1.3, 0.65, cream)
+    else:
+        body = AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
+            ((-5.6, -2.8), (11.2, 7.2)), 1.8, 1.8)
+        body.setLineWidth_(1.4)
+        body.stroke()
+        _fill_round(-2.2, -4.6, 4.4, 2.2, 0.9, cream)
+        lens = AppKit.NSBezierPath.bezierPathWithOvalInRect_(((-2.1, -0.9), (4.2, 4.2)))
+        lens.setLineWidth_(1.3)
+        lens.stroke()
+    if muted > 0.01:
+        line = AppKit.NSBezierPath.bezierPath()
+        line.moveToPoint_((-6.5, -6))
+        line.lineToPoint_((-6.5 + 13 * muted, -6 + 12 * muted))
+        line.setLineCapStyle_(AppKit.NSLineCapStyleRound)
+        ctx = AppKit.NSGraphicsContext.currentContext()
+        ctx.setCompositingOperation_(AppKit.NSCompositingOperationDestinationOut)
+        line.setLineWidth_(3.6)  # a gap either side, cut from the icon alone
+        line.stroke()
+        ctx.setCompositingOperation_(AppKit.NSCompositingOperationSourceOver)
+        cream.set()
+        line.setLineWidth_(1.3)
+        line.stroke()
+    xf.invert()
+    xf.concat()
+
+
+def buttons_width(n: int) -> float:
+    """How wide `n` of SenseButtons' round buttons are, side by side."""
+    return n * 2 * SenseButtons.R_BTN + (n - 1) * SenseButtons.GAP
+
+
+class SenseButtons(AppKit.NSView):
+    """Snoopy's controls on the Today line, like a call's mute buttons: the
+    cat (Snoopy itself), the screen, and the camera once it's allowed. A
+    muted sense turns red with a line through it. Off, the cat sleeps and
+    the other two dim; any tap wakes it. The cat is alive while the panel is
+    open: it follows the mouse, glances at the button you tap, flicks an ear
+    when something is muted, and sinks to its ear tips while screenshots are."""
+
+    R_BTN, GAP, BH = 13.0, 8.0, 26.0
+    GLANCE_S = 1.4   # how long the cat looks at the button you tapped
+    FLICK_S = 0.5    # its ear flick when a sense is muted
+
+    def initWithOrigin_(self, origin):
+        self = objc.super(SenseButtons, self).initWithFrame_((origin, (buttons_width(3), self.BH)))
+        if self is None:
+            return None
+        self.on = True
+        self.senses = {"screen": True, "camera": True}
+        self.camera_allowed = True
+        self.changed = -99.0
+        self.muted_at = {"screen": -99.0, "camera": -99.0}
+        self.glance: tuple[float, float] = (0.0, -99.0)   # (dx to the button, when)
+        self.flick_at = -99.0
+        self.on_master = None
+        self.on_sense = None
+        self._fast = None
+        self.setFrameSize_((self.width(), self.BH))
+        self._tips()
+        return self
+
+    def isFlipped(self):
+        return True
+
+    def acceptsFirstMouse_(self, _event):
+        return True
+
+    @objc.python_method
+    def kinds(self) -> tuple[str, ...]:
+        return ("screen", "camera") if self.camera_allowed else ("screen",)
+
+    @objc.python_method
+    def width(self) -> float:
+        return buttons_width(1 + len(self.kinds()))
+
+    @objc.python_method
+    def centre(self, i: int) -> float:
+        """The x of button `i`: 0 is the cat, then the senses."""
+        return self.R_BTN + i * (2 * self.R_BTN + self.GAP)
+
+    @objc.python_method
+    def set_state(self, on: bool, screen: bool, camera: bool, camera_allowed: bool,
+                  animate: bool = True):
+        now = time.monotonic() if animate else -99.0
+        moved = False
+        if on != self.on:
+            self.on, self.changed, moved = on, now, True
+        for i, (k, v) in enumerate((("screen", screen), ("camera", camera))):
+            if v != self.senses[k]:
+                self.senses[k], self.muted_at[k], moved = v, now, True
+                if animate and on:
+                    self.glance = (self.centre(i + 1) - self.centre(0), now)
+                    if not v:
+                        self.flick_at = now
+        if camera_allowed != self.camera_allowed:
+            self.camera_allowed = camera_allowed
+            self.setFrameSize_((self.width(), self.BH))
+            self._tips()
+        self.setNeedsDisplay_(True)
+        if moved and animate and self._fast is None:
+            every = AppKit.NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_
+            self._fast = every(1.0 / 60, self, "frame:", None, True)
+
+    def frame_(self, timer):
+        self.setNeedsDisplay_(True)
+        last = max(self.changed, *self.muted_at.values())
+        if time.monotonic() - last > SLIDE_S:
+            timer.invalidate()
+            self._fast = None
+
+    @objc.python_method
+    def zone(self, x: float) -> str:
+        """What a tap at `x` lands on; while Snoopy is off, any tap is the cat."""
+        if not self.on:
+            return "snoopy"
+        i = min(range(1 + len(self.kinds())), key=lambda j: abs(self.centre(j) - x))
+        return "snoopy" if i == 0 else self.kinds()[i - 1]
+
+    @objc.python_method
+    def _tips(self):
+        self.removeAllToolTips()
+        for i in range(1 + len(self.kinds())):
+            x = self.centre(i) - self.R_BTN - self.GAP / 2
+            self.addToolTipRect_owner_userData_(((x, 0), (2 * self.R_BTN + self.GAP, self.BH)),
+                                                self, i)
+
+    def view_stringForToolTip_point_userData_(self, _view, _tag, point, _data):
+        z = self.zone(point.x)
+        return {"snoopy": "Snoopy", "screen": "Screenshots", "camera": "Camera"}[z]
+
+    def resetCursorRects(self):
+        self.addCursorRect_cursor_(self.bounds(), AppKit.NSCursor.pointingHandCursor())
+
+    def mouseDown_(self, event):
+        z = self.zone(self.convertPoint_fromView_(event.locationInWindow(), None).x)
+        if z == "snoopy":
+            if self.on_master:
+                self.on_master(not self.on)
+        elif self.on_sense:
+            self.on_sense(z, not self.senses[z])
+
+    @objc.python_method
+    def _cat_pose(self, now: float) -> cat_icon.Pose:
+        """Asleep when off; awake, it looks at the button you just tapped,
+        else at the mouse, flicks an ear when something is muted, and sinks
+        to its ear tips while screenshots are muted."""
+        t = now - self.changed
+        if not self.on or t < POP_S:
+            return cat_pose(self.on, t)
+        dx, at = self.glance
+        if now - at < self.GLANCE_S:
+            gaze = cat_icon.look_at(dx * 8, 0)   # a short hop reads as a full glance
+        else:
+            win = self.window()
+            gaze = None
+            if win is not None:
+                mouse = AppKit.NSEvent.mouseLocation()
+                c = win.convertRectToScreen_(self.convertRect_toView_(
+                    ((self.centre(0), self.BH / 2), (0, 0)), None)).origin
+                gaze = cat_icon.look_at(mouse.x - c.x, mouse.y - c.y)
+        p = cat_icon.pose(cat_icon.IDLE, t, gaze=gaze)
+        f = (now - self.flick_at) / self.FLICK_S
+        if 0 <= f < 1:
+            p = replace(p, ear_l_rot=-28 * math.sin(math.pi * f))
+        # No screenshots: down to its ear tips, like the cat in the menu bar.
+        ducked = not self.senses["screen"]
+        since = now - self.muted_at["screen"]
+        if ducked or since < DUCK_S:
+            p = duck_pose(p, ducked, since, BUTTON_DUCK)
+        return p
+
+    def drawRect_(self, _rect):
+        now = time.monotonic()
+        lit = ease((now - self.changed) / FADE_S)
+        lit = lit if self.on else 1 - lit
+        cy, r = self.BH / 2, self.R_BTN
+        # The cat.
+        cx = self.centre(0)
+        _fill_round(cx - r, cy - r, 2 * r, 2 * r, r, _rgb((255, 255, 255), 0.07 + 0.07 * lit))
+        image = cat_icon.render_knob(self._cat_pose(now), 2 * (r - 3))
+        image.drawInRect_fromRect_operation_fraction_respectFlipped_hints_(
+            ((cx - r + 3, cy - r + 3), (2 * r - 6, 2 * r - 6)), AppKit.NSZeroRect,
+            AppKit.NSCompositingOperationSourceOver, 0.55 + 0.45 * lit, True, None)
+        # The senses: glass when on, red with a line when muted, dim while off.
+        for i, k in enumerate(self.kinds()):
+            cx = self.centre(i + 1)
+            m = ease((now - self.muted_at[k]) / FADE_S)
+            muted = (m if not self.senses[k] else 1 - m) * lit
+            glass = _rgb((255, 255, 255), 0.05 + 0.09 * lit)
+            _fill_round(cx - r, cy - r, 2 * r, 2 * r, r, glass)
+            if muted > 0.01:
+                _fill_round(cx - r, cy - r, 2 * r, 2 * r, r, _rgb(_MUTE, 0.95 * muted))
+            line = 0.0 if self.senses[k] else 1.0
+            if self.on and self.senses[k] != (m >= 1):
+                line = muted
+            sense_glyph(k, cx, cy, line, 0.25 + 0.7 * lit + 0.05 * muted)

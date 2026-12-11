@@ -7,6 +7,10 @@ from snoopy import config
 def _sft_in_tmp(tmp_path, monkeypatch):
     """Model calls in tests must never land in the real training data."""
     monkeypatch.setattr(config, "SFT_DIR", tmp_path / "sft")
+    # Nor read the real panel's switches: screenshots muted on this Mac
+    # mustn't stop a test's screenshots.
+    monkeypatch.setattr(config, "SCREEN_OFF", tmp_path / ".screen-off")
+    monkeypatch.setattr(config, "CAMERA_KNOWN", tmp_path / ".camera-known")
 
 
 class _WalkEveryTime:

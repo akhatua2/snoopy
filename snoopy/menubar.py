@@ -36,8 +36,9 @@ from PyObjCTools import AppHelper
 
 from snoopy import audio, calls, cat_icon, rec_pill, switches
 from snoopy.collectors import permissions
-from snoopy.collectors.camera import camera_on, set_camera_on
+from snoopy.collectors.camera import camera_known, camera_on, set_camera_on
 from snoopy.config import PID_PATH
+from snoopy.senses import screen_on, set_screen_on
 
 # Layer colours go through NSColor.CGColor(), which PyObjC hands back as an
 # opaque pointer; it works, but warns on every call.
@@ -54,6 +55,7 @@ _RADIUS = 14.0
 _FPS = 12
 _FOLLOW_S = 4.0  # the cat watches the mouse this long after it stops
 _STATS_INTERVAL = 30.0  # refresh while the panel is open
+_TOGGLE_SETTLE_S = 5.0  # after turning Snoopy on or off, trust the button, not launchd
 _ALERT_INTERVAL = 300.0  # background check that drives the "needs attention" cat
 
 # Timeline geometry (points).
@@ -1457,6 +1459,8 @@ class StatusBarController(NSObject):
             return None
 
         self._running = _is_running()
+        self._toggle_lock = threading.Lock()
+        self._want_running, self._toggling, self._toggled_at = self._running, False, -99.0
         self._training_active = False
         self._stats = Stats()
         self._problems: tuple[str, ...] = ()
@@ -1466,6 +1470,7 @@ class StatusBarController(NSObject):
         self._peek_until = time.monotonic() + cat_icon.PEEK_DURATION if self._running else 0.0
         self._wake_until = 0.0
         self._icon_key = None
+        self._ducked, self._duck_at = False, -99.0  # the menu-bar cat, while screenshots are off
         self._tick = self._nap = None  # the cat's clock: one of them runs
         self._mouse_watch: list = []   # mouse monitors, while the cat naps
         self._setup_asked: set[str] = set()   # Allow clicked this session
@@ -1578,13 +1583,12 @@ class StatusBarController(NSObject):
         self._title_btn.setTarget_(self)
         self._title_btn.setAction_("onToday:")
         v.addSubview_(self._title_btn)
-        # Snoopy and the camera, on the right of the Today line.
-        self._snoopy_sw = switches.snoopy_switch((0, 0))
-        self._snoopy_sw.on_click = self._toggle_daemon
-        self._camera_sw = switches.camera_switch((0, 0))
-        self._camera_sw.on_click = self._toggle_camera
-        v.addSubview_(self._snoopy_sw)
-        v.addSubview_(self._camera_sw)
+        # Snoopy's buttons, on the right of the Today line: the cat, and what
+        # it can see (the screen, and the camera once allowed).
+        self._sw = switches.SenseButtons.alloc().initWithOrigin_((0, 0))
+        self._sw.on_master = self._toggle_daemon
+        self._sw.on_sense = self._set_sense
+        v.addSubview_(self._sw)
         self._header_day: int | None = None  # set on the first update
         self._days: dict[int, list[TimelineRow]] = {}  # earlier days loaded so far
         self._day_starts: list[tuple[int, float]] = []
@@ -1629,17 +1633,14 @@ class StatusBarController(NSObject):
         y = 8 + strip
         self._today.sizeToFit()
         tw = self._today.frame().size.width
-        cam_x = _W - 12 - switches.W
-        snoopy_x = cam_x - 10 - switches.W
+        snoopy_x = _W - 12 - self._sw.width()
         self._hdr.setFrame_(((0, y), (_W, _HDR_H)))
         self._today.setFrameOrigin_((_PAD + 2, 4))
         self._date.setFrame_(((_PAD + tw + 8, 9), (snoopy_x - _PAD - tw - 14, 15)))
         self._title_btn.setFrame_(((_PAD, y + 2), (tw + 6, 26)))
-        self._snoopy_sw.setFrameOrigin_((snoopy_x, y + 3))
-        self._camera_sw.setFrameOrigin_((cam_x, y + 3))
-        # Setup is only the checklist: the switches come once it's done.
-        for sw in (self._snoopy_sw, self._camera_sw):
-            sw.setHidden_(self._setup_key is not None)
+        self._sw.setFrameOrigin_((snoopy_x, y + 2))
+        # Setup is only the checklist: the switch comes once it's done.
+        self._sw.setHidden_(self._setup_key is not None)
         y += 34
         rw = _W - 2 * _PAD
         # Always the same height, whatever is loaded: short days sit at its
@@ -1863,7 +1864,13 @@ class StatusBarController(NSObject):
         elif state == cat_icon.IDLE and self._state_from == cat_icon.WAKE:
             t = max(0.0, t - cat_icon.WAKE_DURATION)
         reduce, gaze = _reduce_motion(), self._gaze(now)
+        ducking = now - self._duck_at < switches.DUCK_S
+        if self._ducked:
+            gaze = None  # down to its ear tips, it isn't looking anywhere
         p = cat_icon.pose(state, t, reduce_motion=reduce, gaze=gaze)
+        if self._ducked or ducking:
+            # Screenshots are off: the cat sinks to its ear tips until they're back.
+            p = switches.duck_pose(p, self._ducked, 99.0 if reduce else now - self._duck_at)
 
         key = p.key()
         if key != self._icon_key:
@@ -1871,13 +1878,13 @@ class StatusBarController(NSObject):
             self._item.button().setImage_(cat_icon.render(p, mono=True, height=18))
         panel_open = self._panel.isVisible()
         if panel_open:
-            self._snoopy_sw.setNeedsDisplay_(True)  # the knob cat blinks and breathes
+            self._sw.setNeedsDisplay_(True)  # the knob cat blinks and breathes
             if not self._model_strip.isHidden() and self._setup_key is None:
                 self._update_model_strip()  # its bar fills and its cat reads
         # The idle cat with nothing else going on: its frames are known ahead,
         # so the clock can nap, and only the mouse (which it follows) wakes it.
         still = (state == cat_icon.IDLE and self._pill.state == rec_pill.IDLE
-                 and not panel_open and (gaze is None or reduce))
+                 and not panel_open and (gaze is None or reduce) and not ducking)
         self._watch_mouse(still and not reduce)
         self._next_tick(cat_icon.idle_still_for(t, _FPS, reduce) if still else 0.0)
 
@@ -2160,13 +2167,18 @@ class StatusBarController(NSObject):
 
     @objc.python_method
     def _update_switches(self, animate: bool):
-        """The camera can only be on while Snoopy is; it keeps its own setting
-        for when Snoopy comes back."""
-        self._snoopy_sw.set_on(self._running, animate)
-        self._camera_sw.set_on(self._running and camera_on(), animate)
-        self._camera_sw.set_enabled(self._running)
-        self._camera_sw.setToolTip_(
-            "Camera" if self._running else "Camera is off while Snoopy is off")
+        """The screen and camera keep their own settings while Snoopy is off,
+        for when it comes back. The camera shows once it has been allowed."""
+        from snoopy import setup
+
+        allowed = camera_known() or setup.camera_allowed()
+        ducked = self._running and not screen_on()
+        if ducked != self._ducked:
+            self._ducked, self._duck_at = ducked, time.monotonic() if animate else -99.0
+        width = self._sw.width()
+        self._sw.set_state(self._running, screen_on(), camera_on(), allowed, animate)
+        if self._sw.width() != width:
+            self._layout()
 
     @objc.python_method
     def _update_model_strip(self) -> bool:
@@ -2323,7 +2335,8 @@ class StatusBarController(NSObject):
             self._days_date = date.today()
             self._days.clear()
             self._sections = None
-        self._running = _is_running()
+        if not self._settling():
+            self._running = _is_running()
         self._update_training_ui()
         self._update_header()
         self._refresh_stats_async()
@@ -2367,6 +2380,8 @@ class StatusBarController(NSObject):
 
     @objc.typedSelector(b"v@:@")
     def checkDaemon_(self, _timer):
+        if self._settling():
+            return
         was = self._running
         self._running = _is_running()
         if self._running and not was:
@@ -2391,13 +2406,15 @@ class StatusBarController(NSObject):
             self._refresh_stats_async(counts=False)
 
     @objc.python_method
-    def _toggle_camera(self, on: bool):
-        set_camera_on(on)
+    def _set_sense(self, kind: str, on: bool):
+        (set_screen_on if kind == "screen" else set_camera_on)(on)
         self._update_switches(animate=True)
+        self._animate()  # the menu-bar cat ducks or comes back up
 
     @objc.python_method
     def _toggle_daemon(self, on: bool):
         self._running = on
+        self._toggled_at = time.monotonic()
         self._update_switches(animate=True)
         if self._running:
             self._wake_until = time.monotonic() + cat_icon.WAKE_DURATION
@@ -2405,15 +2422,37 @@ class StatusBarController(NSObject):
             self._problems = ()
         self._update_header()
         self._animate()
-        threading.Thread(target=self._toggle_daemon_bg, args=(self._running,), daemon=True).start()
+        # One worker applies the latest choice, so quick taps can't finish
+        # out of order and leave the recorder in an older state.
+        with self._toggle_lock:
+            self._want_running = on
+            if self._toggling:
+                return
+            self._toggling = True
+        threading.Thread(target=self._toggle_daemon_bg, daemon=True).start()
 
-    @staticmethod
-    def _toggle_daemon_bg(start):
-        if start:
-            if _PLIST_DST.exists():
-                subprocess.run(["launchctl", "load", "-w", str(_PLIST_DST)], capture_output=True)
-        else:
-            subprocess.run(["launchctl", "unload", str(_PLIST_DST)], capture_output=True)
+    @objc.python_method
+    def _toggle_daemon_bg(self):
+        while True:
+            with self._toggle_lock:
+                start = self._want_running
+            if start:
+                if _PLIST_DST.exists():
+                    subprocess.run(["launchctl", "load", "-w", str(_PLIST_DST)],
+                                   capture_output=True)
+            else:
+                subprocess.run(["launchctl", "unload", str(_PLIST_DST)], capture_output=True)
+            with self._toggle_lock:
+                if self._want_running == start:
+                    self._toggling = False
+                    self._toggled_at = time.monotonic()
+                    return
+
+    @objc.python_method
+    def _settling(self) -> bool:
+        """Just turned on or off: the recorder hasn't caught up yet, so its
+        state would flip the button back."""
+        return self._toggling or time.monotonic() - self._toggled_at < _TOGGLE_SETTLE_S
 
     @objc.typedSelector(b"v@:@")
     def onFixIssue_(self, _sender):

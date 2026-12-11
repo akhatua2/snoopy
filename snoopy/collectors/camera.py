@@ -79,10 +79,17 @@ def camera_on() -> bool:
     return config.CAMERA_ON.exists()
 
 
+def camera_known() -> bool:
+    """Whether the camera has ever been turned on here, so the panel keeps
+    showing it after it's muted."""
+    return config.CAMERA_KNOWN.exists() or camera_on()
+
+
 def set_camera_on(on: bool) -> None:
     if on:
         config.CAMERA_ON.parent.mkdir(parents=True, exist_ok=True)
         config.CAMERA_ON.touch()
+        config.CAMERA_KNOWN.touch()
     else:
         config.CAMERA_ON.unlink(missing_ok=True)
 
