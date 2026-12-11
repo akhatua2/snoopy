@@ -42,13 +42,16 @@ def stored_count(stores: Path = _STORES) -> int:
 def fetch(helper_app: str) -> list[dict]:
     """The reminders, through the helper. macOS refusing the helper looks
     like an empty list, so an empty list while the Reminders app has some
-    is noted as access refused, for the panel to show."""
+    is noted as access refused, for the panel to show. A helper that failed
+    or timed out says nothing about access, so it changes nothing."""
     got = _fetch_reminders(helper_app)
+    if got is None:
+        return []
     permissions.note("Reminders", "Snoopy", bool(got) or stored_count() == 0)
     return got
 
 
-def _fetch_reminders(helper_app: str) -> list[dict]:
+def _fetch_reminders(helper_app: str) -> list[dict] | None:
     """Run CalendarHelper binary directly to fetch reminders JSON."""
     out_path = f"{tempfile.gettempdir()}/snoopy_reminders.json"
     binary = f"{helper_app}/Contents/MacOS/calendar_helper"
@@ -60,17 +63,17 @@ def _fetch_reminders(helper_app: str) -> list[dict]:
         )
         if result.returncode != 0:
             log.warning("[reminders] helper failed: %s", result.stderr.strip())
-            return []
+            return None
     except (subprocess.TimeoutExpired, FileNotFoundError):
         log.warning("[reminders] helper binary not found or timed out")
-        return []
+        return None
 
     try:
         with open(out_path) as f:
             return json.load(f)
     except (json.JSONDecodeError, OSError) as e:
         log.warning("[reminders] failed to parse output: %s", e)
-        return []
+        return None
 
 
 class RemindersCollector(BaseCollector):

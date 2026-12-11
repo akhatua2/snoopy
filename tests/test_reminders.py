@@ -135,3 +135,12 @@ def test_empty_while_reminders_exist_is_refused_access(monkeypatch):
     monkeypatch.setattr(reminders, "stored_count", lambda: 0)
     reminders.fetch("x")
     assert permissions.take() == {("Reminders", "Snoopy"): True}
+
+
+def test_a_helper_that_timed_out_says_nothing_about_access(monkeypatch):
+    from snoopy.collectors import permissions, reminders
+    permissions.take()
+    monkeypatch.setattr(reminders, "_fetch_reminders", lambda app: None)
+    monkeypatch.setattr(reminders, "stored_count", lambda: 52)
+    assert reminders.fetch("x") == []
+    assert permissions.take() == {}
