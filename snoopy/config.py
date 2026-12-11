@@ -63,6 +63,10 @@ CAMERA_DIR = DATA_DIR / "camera"  # <day>/<HHMMSS>.jpg
 CAMERA_OUT = Path(tempfile.gettempdir()) / "snoopy_camera.json"
 CAMERA_INTERVAL = int(os.environ.get("SNOOPY_CAMERA_INTERVAL", "300"))  # 0 = off
 CAMERA_ON = DATA_DIR / ".camera-on"  # there while the panel's camera switch is on; off by default
+# There once the camera has been on, so muting it keeps its place in the panel.
+CAMERA_KNOWN = DATA_DIR / ".camera-known"
+# There while screenshots are muted in the panel; on by default.
+SCREEN_OFF = DATA_DIR / ".screen-off"
 # Where the location helper writes its latest answer (the setup checklist reads it).
 LOCATION_OUT = Path(tempfile.gettempdir()) / "snoopy_location.json"
 OURA_INTERVAL = 3 * 3600    # the ring syncs whenever the phone app opens

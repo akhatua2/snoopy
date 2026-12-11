@@ -164,6 +164,11 @@ def check(asked: frozenset[str] | set[str] = frozenset()) -> list[Permission]:
     return out
 
 
+def camera_allowed() -> bool:
+    """Whether the camera helper may use the camera (False if unknown)."""
+    return _tcc("kTCCServiceCamera", _CAMERA_ID) == 2
+
+
 def ask(p: Permission) -> None:
     """Start asking for ``p``: the system prompt where macOS has one (only the
     first time), and the settings pane where you switch it on."""

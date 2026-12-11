@@ -569,3 +569,39 @@ def test_browser_window_on_a_screen_above_the_laptop_is_its_front_window():
     win = pick_front(infos, 7, "com.google.Chrome")
     assert win.wid == 2
     assert match_private(win, [BrowserWindow(False, (-600, -1800, 1600, 1200), "Docs")]) is False
+
+
+def test_muted_screenshots_take_none_and_come_back(monkeypatch):
+    """Muting screenshots in the panel stops every kind of shot, and a shot
+    waiting for you to leave the window is dropped, not kept for later."""
+    from unittest.mock import MagicMock
+
+    from snoopy import senses
+    from snoopy.collectors import screen
+    from snoopy.screen.privacy import Win
+
+    c = screen.ScreenCollector.__new__(screen.ScreenCollector)
+    c.buffer = MagicMock()
+    c.setup()
+    c._next_prune = float("inf")
+    monkeypatch.setattr(c._policy, "due", lambda now, idle: "check")
+    monkeypatch.setattr(screen, "_is_screen_locked", lambda: False)
+    monkeypatch.setattr(screen, "display_asleep", lambda: False)
+    monkeypatch.setattr(screen, "_input_idle_s", lambda: 0.5)
+    shots: list[str] = []
+    monkeypatch.setattr(c, "_shoot", lambda front, *a: shots.append(front.owner))
+    mail = Win(2, 20, "Mail", "com.apple.mail", "Inbox", (0, 0, 800, 600), 0)
+    monkeypatch.setattr(c, "_windows", lambda: [mail])
+    monkeypatch.setattr(c, "_front", lambda windows: windows[0])
+
+    assert senses.screen_on()  # on by default
+    c._collect()
+    assert shots == ["Mail"]
+    senses.set_screen_on(False)
+    c._leave = object()  # a shot waiting for you to leave
+    for _ in range(3):
+        c._collect()
+    assert shots == ["Mail"] and c._leave is None
+    senses.set_screen_on(True)
+    c._collect()
+    assert shots == ["Mail", "Mail"]
