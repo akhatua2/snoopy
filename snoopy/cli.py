@@ -312,11 +312,14 @@ def cmd_health(args: argparse.Namespace) -> None:
         print("No database yet.")
         return
 
-    from snoopy.health import data_quality, missing_helpers, run_statuses
+    from snoopy.health import data_quality, missing_helpers, run_statuses, step_troubles
+    from snoopy.understand import slices
 
     conn = sqlite3.connect(str(DB_PATH))
     results = run_checks(conn)
     statuses = run_statuses(conn)
+    troubles = step_troubles(conn)
+    unreachable = slices.world(conn)
     issues = data_quality(conn)
     conn.close()
     helpers = missing_helpers()
@@ -348,6 +351,18 @@ def cmd_health(args: argparse.Namespace) -> None:
             else "no successful cycle recently"
         print(f"  ✗  {s.name:<20} {s.status:<12} {detail[:110]}")
 
+    print("\n  reading your day")
+    if unreachable:
+        since = dt.datetime.fromtimestamp(unreachable["since"])
+        print(f"  ✗  can't reach the model since {since:%a %H:%M}, will catch up: "
+              f"{unreachable.get('error', '')[:80]}")
+    for t in troubles:
+        last = dt.datetime.fromtimestamp(t.last)
+        print(f"  ✗  {t.name:<20} {t.failed} of the last {t.tries} tries failed, "
+              f"last {last:%a %H:%M}: {t.error[:110]}")
+    if not unreachable and not troubles:
+        print("  ✓  no step keeps failing")
+
     measured = sorted((s for s in statuses if s.cpu_share is not None),
                       key=lambda s: -(s.cpu_share or 0))
     if measured:
@@ -370,7 +385,7 @@ def cmd_health(args: argparse.Namespace) -> None:
     for i in issues:
         print(f"  ✗  {i.table:<20} {i.problem}")
     print()
-    if any_stale or bad_runs or helpers or issues:
+    if any_stale or bad_runs or unreachable or troubles or helpers or issues:
         raise SystemExit(1)
 
 

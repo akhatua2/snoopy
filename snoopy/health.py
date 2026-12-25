@@ -355,6 +355,44 @@ def run_statuses(conn: sqlite3.Connection, now: float | None = None) -> list[Run
     return out
 
 
+# ── Reading your day ─────────────────────────────────────────────────────
+# Written by snoopy.understand.recover as collector_state rows "step:<name>".
+
+@dataclass
+class StepTrouble:
+    name: str
+    failed: int   # of its last `tries`
+    tries: int
+    last: float
+    error: str
+
+
+def step_troubles(conn: sqlite3.Connection) -> list[StepTrouble]:
+    """Steps of reading your day that keep failing: the last two tries, or
+    three of the last ten. One failed try between good ones is a blip."""
+    import json
+
+    from snoopy.understand.recover import STEP_PREFIX
+
+    out = []
+    try:
+        rows = conn.execute("SELECT collector_name, last_watermark FROM collector_state"
+                            " WHERE collector_name LIKE ? ORDER BY collector_name",
+                            (STEP_PREFIX + "%",)).fetchall()
+    except sqlite3.OperationalError:
+        return []
+    for key, raw in rows:
+        try:
+            st = json.loads(raw)
+            tries = st["failed"]
+        except (TypeError, ValueError, KeyError):
+            continue
+        if tries[-2:] == [True, True] or sum(tries) >= 3:
+            out.append(StepTrouble(key[len(STEP_PREFIX):], sum(tries), len(tries),
+                                   st.get("at") or 0.0, st.get("error") or ""))
+    return out
+
+
 # ── Helper binaries ──────────────────────────────────────────────────────
 
 def missing_helpers() -> list[str]:
