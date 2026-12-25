@@ -61,6 +61,55 @@ class TestSourceBackedChecks:
         assert results[0].status == "unknown"
 
 
+class TestEvidenceFnChecks:
+    """Files: quiet folders are fine; a change the watcher missed is not."""
+
+    def _run(self, conn, monkeypatch, evidence, last_row, now):
+        _insert_row(conn, "file_events", last_row)
+        checks = (health.Check("files", "file_events", None, 24,
+                               evidence_fn=lambda since: evidence),)
+        monkeypatch.setattr(health, "CHECKS", checks)
+        return health.run_checks(conn, now=now)[0].status
+
+    def test_ok_when_folders_were_quiet(self, conn, monkeypatch):
+        now = time.time()
+        assert self._run(conn, monkeypatch, None, now - 48 * 3600, now) == "ok"
+
+    def test_stale_when_a_change_was_missed(self, conn, monkeypatch):
+        now = time.time()
+        assert self._run(conn, monkeypatch, now - 60, now - 48 * 3600, now) == "stale"
+
+
+def test_files_before_snoopy_ran_are_not_missed(conn, monkeypatch):
+    """A new install has no file rows yet: ask only about changes since it
+    first ran, not every file already there."""
+    now, asked = time.time(), []
+    checks = (health.Check("files", "file_events", None, 24,
+                           evidence_fn=lambda since: asked.append(since)),)
+    monkeypatch.setattr(health, "CHECKS", checks)
+    assert health.run_checks(conn, now=now)[0].status == "ok"
+    assert asked == []                       # never ran: nothing to ask
+    _insert_row(conn, "daemon_health", now - 600)
+    assert health.run_checks(conn, now=now)[0].status == "ok"
+    assert asked == [now - 600]
+
+
+def test_newest_watched_change_skips_excluded_paths(tmp_path, monkeypatch):
+    keep, skip = tmp_path / "notes.md", tmp_path / "__pycache__" / "x.pyc"
+    skip.parent.mkdir()
+    keep.write_text("a")
+    skip.write_text("b")
+    import os
+    os.utime(keep, (1000, 1000))
+    os.utime(skip, (2000, 2000))
+    monkeypatch.setattr(health.config, "FS_WATCH_PATHS", [str(tmp_path)])
+
+    class Done:
+        stdout = f"{skip}\n{keep}\n"
+    monkeypatch.setattr(health.subprocess, "run", lambda *a, **k: Done)
+    assert health._newest_watched_change(500) == 1000
+
+
 class TestNoSourceChecks:
     def test_stale_when_daemon_alive_but_collector_silent(self, conn, monkeypatch):
         now = time.time()

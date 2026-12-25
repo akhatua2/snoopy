@@ -142,3 +142,23 @@ class TestBatteryCollector:
         buf.flush()
 
         assert db.count("battery_events") == 2
+
+    def test_repeats_unchanged_reading_after_an_hour(self, buf, db, monkeypatch):
+        """A full battery on the charger still writes a row each hour."""
+        import snoopy.collectors.battery as battery
+        monkeypatch.setattr(subprocess, "run", self._make_fake_run([
+            _AC_CHARGED, _AC_CHARGED, _AC_CHARGED,
+        ]))
+        clock = [1000.0]
+        monkeypatch.setattr(battery.time, "time", lambda: clock[0])
+
+        c = BatteryCollector(buf, db)
+        c.setup()
+        c.collect()
+        clock[0] += battery._REPEAT_AFTER_S - 1
+        c.collect()
+        clock[0] += 2
+        c.collect()
+        buf.flush()
+
+        assert db.count("battery_events") == 2

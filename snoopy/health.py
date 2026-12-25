@@ -22,8 +22,11 @@ it only reads timestamps already being recorded.
 
 from __future__ import annotations
 
+import os
 import sqlite3
+import subprocess
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -49,6 +52,42 @@ class Check:
     # something to collect, e.g. Slack being the frontmost app. Stale only if
     # that evidence is well past the collector's last row.
     evidence_sql: str | None = None
+    # Like evidence_sql, but read from outside the DB: given the collector's
+    # newest row (or when recording began), the newest time there was something to collect.
+    evidence_fn: Callable[[float], float | None] | None = None
+
+
+def _newest_watched_change(since: float) -> float | None:
+    """When a file in the watched folders last changed, per Spotlight.
+
+    Quiet folders are normal, so Files is judged against real changes the
+    watcher should have seen, not against the clock. None when Spotlight
+    can't say (indexing off, no changes since ``since``).
+    """
+    paths = [p for p in config.FS_WATCH_PATHS if p and os.path.isdir(p)]
+    if not paths:
+        return None
+    query = "kMDItemFSContentChangeDate >= $time.now(-%d)" % max(
+        60, int(time.time() - since))
+    args = ["mdfind"]
+    for p in paths:
+        args += ["-onlyin", p]
+    try:
+        out = subprocess.run(args + [query], capture_output=True, text=True,
+                             timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    best = None
+    for line in out.splitlines():
+        if not line or any(pat in line for pat in config.FS_EXCLUDED_PATTERNS):
+            continue
+        try:
+            m = os.stat(line).st_mtime
+        except OSError:
+            continue
+        if best is None or m > best:
+            best = m
+    return best
 
 
 def _app_focus_sql(*apps: str) -> str:
@@ -94,7 +133,9 @@ CHECKS: tuple[Check, ...] = (
     Check("location", "location_events", None, 12, "needs Location Services"),
     Check("dock", "dock_events", None, 12, "needs Accessibility"),
     Check("apps", "app_events", None, 24),
-    Check("files", "file_events", None, 24),
+    # Push-based: quiet folders mean no rows, so only flag a change the
+    # watcher missed.
+    Check("files", "file_events", None, 24, evidence_fn=_newest_watched_change),
     Check("system", "system_events", None, 72),
 )
 
@@ -190,6 +231,11 @@ def _daemon_alive_since(conn: sqlite3.Connection, since: float) -> bool:
     return row is not None
 
 
+def _recording_since(conn: sqlite3.Connection) -> float | None:
+    """When Snoopy first ran on this Mac, or None if it never has."""
+    return _scalar(conn, "SELECT MIN(timestamp) FROM daemon_health")
+
+
 def run_checks(conn: sqlite3.Connection, now: float | None = None) -> list[Result]:
     now = time.time() if now is None else now
     results = []
@@ -199,6 +245,17 @@ def run_checks(conn: sqlite3.Connection, now: float | None = None) -> list[Resul
         else:
             last_row = _last_row_ts(conn, c.table, now)
         gap = c.max_gap_hours * 3600
+
+        if c.evidence_fn:
+            # With no rows yet, only what happened since Snoopy first ran counts.
+            since = last_row if last_row is not None else _recording_since(conn)
+            evidence = c.evidence_fn(since) if since is not None else None
+            if since is None or evidence is None or evidence - since <= gap:
+                status = "ok"
+            else:
+                status = "no_data" if last_row is None else "stale"
+            results.append(Result(c.name, status, last_row, evidence, c.note))
+            continue
 
         if c.evidence_sql:
             evidence = _scalar(conn, c.evidence_sql)
