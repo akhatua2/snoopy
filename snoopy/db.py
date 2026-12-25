@@ -69,6 +69,12 @@ _VALID_TABLES = frozenset({
 _KEYED_TABLES = {"chat_messages", "git_events", "agent_messages", "focus_events",
                  "photo_events"}
 
+# Chat messages from [a, b), by when they were sent, or first seen if the app
+# showed no time. Takes (a, b, a, b). A range over coalesce(sent_at, timestamp)
+# means the same but can't use either column's index.
+CHAT_IN = ("((sent_at >= ? AND sent_at < ?)"
+           " OR (sent_at IS NULL AND timestamp >= ? AND timestamp < ?))")
+
 _SCHEMA = """
 -- Schema version tracking
 CREATE TABLE IF NOT EXISTS schema_meta (
@@ -724,6 +730,12 @@ class Database:
         self._conn.executescript(_SCHEMA)
         self._migrate(self._conn)
         self._conn.commit()
+        # SQLite picks an index by the row counts it last saved, and counts a
+        # table again on close only if this connection searched it. This one
+        # mostly writes, so tables counted when nearly empty stayed "3 rows" and
+        # every search read all of them. 0x10000 checks every table; only one
+        # that grew tenfold (or was never counted) is counted again.
+        self._conn.execute("PRAGMA optimize=0x10002")
         log.info("database opened at %s (schema v%d)", self.path, SCHEMA_VERSION)
 
     def close(self) -> None:
