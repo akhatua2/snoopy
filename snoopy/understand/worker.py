@@ -168,7 +168,7 @@ class UnderstandCollector(BaseCollector):
         if provider is None:
             log.info("[understand] no summaries picked, just logging")
             return
-        # Opened in setup (main thread), used only by the collector thread.
+        # Opened in setup (main thread), used and closed only by the collector thread.
         conn = connect(self.db.path, timeout=30)
         journal.ensure_schema(conn)
         provider.on_call = recorder(conn, provider.model)
@@ -186,7 +186,13 @@ class UnderstandCollector(BaseCollector):
             log.info("[understand] %d notes, %d session labels, %d slices, %d day stories",
                      done["notes"], done["labels"], done["slices"], done["stories"])
 
-    def teardown(self) -> None:
-        w = getattr(self, "_worker", None)
-        if w is not None:
-            w.conn.close()
+    def _run_loop(self) -> None:
+        """The thread that uses the connection closes it, once it's done. A
+        pass can outlast the 2 seconds the recorder waits when it stops, and
+        closing the connection under a running query crashes the process
+        before the last events are saved."""
+        try:
+            super()._run_loop()
+        finally:
+            if self._worker is not None:
+                self._worker.conn.close()
