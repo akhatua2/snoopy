@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import snoopy.config as config
+from snoopy.db import connect
 
 log = logging.getLogger(__name__)
 
@@ -566,7 +567,7 @@ def write_journal(start_day: dt.date, end_day: dt.date, progress=None) -> list[P
     """Label every session between the two dates and write one file per day."""
     out_dir = config.DATA_DIR / "journal"
     out_dir.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(config.DB_PATH), timeout=30)
+    conn = connect(config.DB_PATH, timeout=30)
     written = []
     try:
         day = start_day

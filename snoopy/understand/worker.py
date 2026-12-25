@@ -29,6 +29,7 @@ import time
 import snoopy.config as config
 from snoopy import journal
 from snoopy.collectors.base import BaseCollector
+from snoopy.db import connect
 from snoopy.understand import day, high, ledger, mail, mid, notes, people, slices, story
 from snoopy.understand.provider import get_provider
 from snoopy.understand.recover import recover, where
@@ -169,7 +170,7 @@ class UnderstandCollector(BaseCollector):
             log.info("[understand] no summaries picked, just logging")
             return
         # Opened in setup (main thread), used only by the collector thread.
-        conn = sqlite3.connect(self.db.path, timeout=30, check_same_thread=False)
+        conn = connect(self.db.path, timeout=30)
         journal.ensure_schema(conn)
         provider.on_call = recorder(conn, provider.model)
         self._worker = Understander(conn, provider)

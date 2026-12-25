@@ -11,6 +11,7 @@ import datetime as dt
 import sqlite3
 
 import snoopy.config as config
+from snoopy.db import connect
 from snoopy.understand import slices, story
 
 MAX_STRIP = 4          # screenshots shown for one slice
@@ -405,7 +406,7 @@ def leisure(conn: sqlite3.Connection, now: float) -> dict:
 def open_conn() -> sqlite3.Connection:
     """A read connection for the window (the daemon does all the writing,
     except Ask's own history)."""
-    c = sqlite3.connect(config.DB_PATH, timeout=10, check_same_thread=False)
+    c = connect(config.DB_PATH)
     story.ensure_schema(c)
     from snoopy.understand import high
     high.ensure_schema(c)

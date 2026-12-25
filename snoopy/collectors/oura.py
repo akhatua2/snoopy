@@ -170,10 +170,9 @@ class OuraCollector(BaseCollector):
         if not merged:
             return
 
-        conn = self.db._ensure_conn()
         upserted = 0
 
-        with self.db._lock:
+        with self.db.transaction() as conn:
             for day, data in merged.items():
                 vals = tuple(
                     data.get(col) for col in _UPSERT_COLS
@@ -202,8 +201,6 @@ class OuraCollector(BaseCollector):
                         (now, day, *vals, now, now),
                     )
                 upserted += 1
-
-            conn.commit()
 
         if upserted:
             log.info("[%s] upserted %d day(s)", self.name, upserted)

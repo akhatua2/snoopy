@@ -944,11 +944,13 @@ def enqueue(conn: sqlite3.Connection, now: float) -> int:
     """Add every finished slice of the last `BACKFILL_DAYS` days and today
     that isn't queued yet. Returns how many were added."""
     ensure_schema(conn)
+    # Work everything out first, then write it all at once: looking again at
+    # recent minutes takes seconds, and the recorder can't save while a write
+    # is open.
     first = _midnight(dt.date.fromtimestamp(now) - dt.timedelta(days=BACKFILL_DAYS))
     last = floor(now - SETTLE_S) - SLICE_S   # the newest slice that has settled
     have = {s for (s,) in conn.execute("SELECT start FROM slices WHERE start >= ?", (first,))}
     new = [(float(s),) for s in range(int(first), int(last) + 1, SLICE_S) if s not in have]
-    conn.executemany("INSERT OR IGNORE INTO slices (start, state) VALUES (?, 'pending')", new)
     # Things can be recorded late (a phone's messages syncing after the
     # fact): recent minutes marked empty are looked at again.
     reopened = [(a,) for (a, st) in conn.execute(
@@ -956,29 +958,39 @@ def enqueue(conn: sqlite3.Connection, now: float) -> int:
         (now - RECHECK_S,)).fetchall()
         if (st == "empty" and any(has_activity(conn, a, a + SLICE_S)))
         or (st == "away" and not presence.skip(conn, a))]
-    reopened += _late_messages(conn, first)
-    conn.executemany("UPDATE slices SET state = 'pending', next_try = 0 WHERE start = ?",
-                     reopened)
-    conn.commit()
+    late, mark = _late_messages(conn, first)
+    reopened += late
+    if new or reopened or mark is not None:
+        with conn:
+            conn.executemany("INSERT OR IGNORE INTO slices (start, state)"
+                             " VALUES (?, 'pending')", new)
+            conn.executemany("UPDATE slices SET state = 'pending', next_try = 0"
+                             " WHERE start = ?", reopened)
+            if mark is not None:
+                conn.execute("INSERT OR REPLACE INTO schema_meta (key, value)"
+                             " VALUES ('slices_late_chat', ?)", (str(mark),))
     return len(new) + len(reopened)
 
 
 LATE_S = 120   # a message stored this long after it was sent was found late
 
 
-def _late_messages(conn: sqlite3.Connection, first: float) -> list[tuple[float]]:
+def _late_messages(conn: sqlite3.Connection, first: float
+                   ) -> tuple[list[tuple[float]], int | None]:
     """Slices already read that a message of the owner's, found only later
     (a chat opened again, or one sent from a phone), belongs to. Each
-    message is looked at once: a mark in schema_meta keeps the last row."""
+    message is looked at once: a mark in schema_meta keeps the last row.
+    Returns the slices, and the new mark to save with them (None if it
+    hasn't moved)."""
     row = conn.execute("SELECT value FROM schema_meta WHERE key = 'slices_late_chat'").fetchone()
     if row is None:   # first run: start from now, the past was fixed by hand
         top = conn.execute("SELECT MAX(id) FROM chat_messages").fetchone()[0] or 0
-        conn.execute("INSERT OR REPLACE INTO schema_meta (key, value) VALUES"
-                     " ('slices_late_chat', ?)", (str(top),))
-        return []
+        return [], top
     mark = int(row[0])
     # Fix the upper end first: rows stored while this runs wait for next time.
     top = conn.execute("SELECT MAX(id) FROM chat_messages").fetchone()[0] or mark
+    if top == mark:
+        return [], None
     rows = conn.execute(
         "SELECT id, sent_at FROM chat_messages m WHERE id > ? AND id <= ? AND from_me = 1"
         " AND sent_at IS NOT NULL AND timestamp - sent_at > ? AND sent_at >= ?"
@@ -987,14 +999,13 @@ def _late_messages(conn: sqlite3.Connection, first: float) -> list[tuple[float]]
         " AND o.app = m.app AND o.chat = m.chat AND o.sender IS m.sender"
         " AND o.sent_at = m.sent_at)",
         (mark, top, LATE_S, first)).fetchall()
-    conn.execute("UPDATE schema_meta SET value = ? WHERE key = 'slices_late_chat'", (str(top),))
     starts = {floor(sent) for _id, sent in rows}
     if not starts:
-        return []
+        return [], top
     marks = ",".join("?" * len(starts))
     return [(a,) for (a,) in conn.execute(
         f"SELECT start FROM slices WHERE state != 'pending' AND start IN ({marks})",
-        sorted(starts))]
+        sorted(starts))], top
 
 
 def next_slice(conn: sqlite3.Connection, now: float) -> float | None:

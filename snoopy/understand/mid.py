@@ -30,7 +30,9 @@ from collections import Counter
 from dataclasses import asdict, dataclass, field, fields
 
 from snoopy import journal
+from snoopy.db import connect
 from snoopy.understand import presence, slices
+from snoopy.understand.recover import recover
 from snoopy.understand.slices import SLICE_S, Item
 
 log = logging.getLogger(__name__)
@@ -617,7 +619,7 @@ def rebuild(db: str, provider, a: float, b: float, workers: int = 48) -> int:
     """Regroup [a, b) from scratch, every chunk at once, then join the
     activities that run across a chunk's edge. Seconds instead of minutes."""
     from concurrent.futures import ThreadPoolExecutor
-    conn = sqlite3.connect(db, timeout=60)
+    conn = connect(db, timeout=60)
     ensure_schema(conn)
     b = min(b, _read_until(conn, a))
     aliases = people_map(conn)
@@ -630,7 +632,7 @@ def rebuild(db: str, provider, a: float, b: float, workers: int = 48) -> int:
 
     def one(ab):
         lo, hi = ab
-        c = sqlite3.connect(db, timeout=60)
+        c = connect(db, timeout=60)
         items = _items(c, lo, hi)
         away = [st for st in away_all if lo <= max(st.start, a) < hi]
         records = _records(c, lo, hi)
@@ -710,6 +712,7 @@ def update(conn: sqlite3.Connection, provider, now: float, max_calls: int = 3) -
         try:
             n = step(conn, provider, now)
         except Exception as e:  # noqa: BLE001 - try again next pass
+            recover(conn)
             log.warning("[mid] failed: %s", e)
             break
         if not n:

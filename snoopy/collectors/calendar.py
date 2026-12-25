@@ -84,11 +84,8 @@ class CalendarCollector(BaseCollector):
             return
 
         now = time.time()
-        conn = self.db._ensure_conn()
-
-        with self.db._lock:
+        with self.db.transaction() as conn:
             self._sync_events(conn, events, now)
-            conn.commit()
 
     def _sync_events(self, conn, events: list[dict], now: float) -> None:
         # Load all active events from DB

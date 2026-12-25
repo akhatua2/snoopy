@@ -5,7 +5,7 @@ import threading
 from dataclasses import dataclass
 
 import snoopy.config as config
-from snoopy.db import Database
+from snoopy.db import Database, is_busy
 from snoopy.redact import redact_values
 
 log = logging.getLogger(__name__)
@@ -49,20 +49,25 @@ class EventBuffer:
         if not self._events:
             return
         # Group by table for batch inserts
-        by_table: dict[str, tuple[list[str], list[tuple]]] = {}
+        by_table: dict[str, list[Event]] = {}
         for ev in self._events:
-            key = ev.table
-            if key not in by_table:
-                by_table[key] = (ev.columns, [])
-            by_table[key][1].append(redact_values(ev.values))
+            by_table.setdefault(ev.table, []).append(ev)
 
         count = len(self._events)
         self._events.clear()
 
-        for table, (columns, rows) in by_table.items():
+        for table, events in by_table.items():
             try:
-                self._db.batch_insert(table, columns, rows)
-            except Exception:
-                log.exception("flush failed for table %s (%d rows)", table, len(rows))
+                self._db.batch_insert(table, events[0].columns,
+                                      [redact_values(ev.values) for ev in events])
+            except Exception as e:
+                if is_busy(e):
+                    # Nothing is wrong with the rows: keep them for the next flush.
+                    self._events.extend(events)
+                    log.warning("database busy, keeping %d %s rows for the next flush",
+                                len(events), table)
+                else:
+                    log.exception("flush failed for table %s (%d rows)", table, len(events))
 
-        log.debug("flushed %d events across %d tables", count, len(by_table))
+        log.debug("flushed %d events across %d tables", count - len(self._events),
+                  len(by_table))

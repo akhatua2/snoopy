@@ -11,6 +11,7 @@ import logging
 import os
 import select
 import signal
+import sqlite3
 import sys
 import threading
 import time
@@ -58,7 +59,7 @@ from snoopy.config import (
     PID_PATH,
     SCREEN_ENABLED,
 )
-from snoopy.db import Database
+from snoopy.db import Database, is_busy
 from snoopy.health import run_checks
 from snoopy.transcribe import TranscribeCollector
 from snoopy.understand.worker import UnderstandCollector
@@ -265,13 +266,20 @@ class Daemon:
                 self.buffer.flush()
 
             now = time.time()
-            if now - last_heartbeat >= HEALTH_HEARTBEAT_INTERVAL:
-                self.db.log_health(now, "heartbeat")
-                last_heartbeat = now
+            try:
+                if now - last_heartbeat >= HEALTH_HEARTBEAT_INTERVAL:
+                    self.db.log_health(now, "heartbeat")
+                    last_heartbeat = now
 
-            if now - last_health_check >= HEALTH_CHECK_INTERVAL:
-                last_health_check = now
-                self._check_collector_health(now, stale_last_seen)
+                if now - last_health_check >= HEALTH_CHECK_INTERVAL:
+                    last_health_check = now
+                    self._check_collector_health(now, stale_last_seen)
+            except sqlite3.OperationalError as e:
+                # Someone else writing is no reason to stop recording; the
+                # heartbeat is still due, so the next turn tries again.
+                if not is_busy(e):
+                    raise
+                log.warning("database busy, health not saved this time")
 
     def _check_collector_health(self, now: float, stale_last_seen: set[str]) -> None:
         """Flag collectors that have gone quiet despite fresh source data.
