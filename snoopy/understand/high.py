@@ -26,7 +26,9 @@ import time
 import uuid
 
 from snoopy import journal
+from snoopy.db import connect
 from snoopy.understand import mid
+from snoopy.understand.recover import recover
 
 log = logging.getLogger(__name__)
 
@@ -368,14 +370,14 @@ def _build_day(conn, provider, d: str, ps: list[dict], by_day, now: float) -> in
 def rebuild(db: str, provider, now: float, workers: int = 16) -> int:
     """Rebuild every day whose parts changed, all at once."""
     from concurrent.futures import ThreadPoolExecutor
-    conn = sqlite3.connect(db, timeout=60)
+    conn = connect(db, timeout=60)
     ensure_schema(conn)
     built = dict(conn.execute("SELECT day, sig FROM high_days"))
     by_day = days(_parts(conn))
     todo = [d for d in sorted(by_day) if built.get(d) != _sig(by_day[d])]
 
     def one(d):
-        c = sqlite3.connect(db, timeout=60)
+        c = connect(db, timeout=60)
         n = _build_day(c, provider, d, by_day[d], by_day, now)
         c.execute("INSERT OR REPLACE INTO high_days (day, sig) VALUES (?, ?)",
                   (d, _sig(by_day[d])))
@@ -392,6 +394,7 @@ def update(conn: sqlite3.Connection, provider, now: float, max_calls: int = 2) -
         try:
             n = step(conn, provider, now)
         except Exception as e:  # noqa: BLE001 - try again next pass
+            recover(conn)
             log.warning("[high] failed: %s", e)
             break
         if not n:

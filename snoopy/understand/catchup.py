@@ -20,6 +20,7 @@ import threading
 import time
 
 from snoopy import config
+from snoopy.db import connect
 from snoopy.understand import slices
 from snoopy.understand.provider import get_provider
 
@@ -69,14 +70,14 @@ def main() -> None:
     def load(p):
         with lock:
             return jpeg_bytes(p, config.NOTE_IMAGE_QUALITY)
-    conn = sqlite3.connect(config.DB_PATH, timeout=60)
+    conn = connect(config.DB_PATH, timeout=60)
     q: queue.Queue = queue.Queue()
     for j in jobs(conn, time.time()):
         q.put(j)
     log.info("%d runs waiting", q.qsize())
 
     def work() -> None:
-        c = sqlite3.connect(config.DB_PATH, timeout=60)
+        c = connect(config.DB_PATH, timeout=60)
         while True:
             try:
                 run = q.get_nowait()

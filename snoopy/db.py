@@ -13,6 +13,8 @@ import logging
 import sqlite3
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from snoopy.config import DB_PATH
@@ -20,6 +22,30 @@ from snoopy.config import DB_PATH
 log = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
+
+
+def connect(path: Path | str, timeout: float = 10.0) -> sqlite3.Connection:
+    """A connection for writing to Snoopy's database.
+
+    Several connections write to it at once, so write transactions take the
+    write lock when they begin (BEGIN IMMEDIATE). By default one begins as a
+    read and asks for the lock at its first write; if anyone else committed in
+    between, SQLite refuses at once with "database is locked", and no timeout
+    helps. Taking the lock first makes `timeout` a real wait.
+
+    The other side of that: from a transaction's first write to its commit,
+    nobody else can write. Do slow reads and model calls before it.
+    """
+    return sqlite3.connect(path, timeout=timeout, check_same_thread=False,
+                           isolation_level="IMMEDIATE")
+
+
+def is_busy(e: BaseException) -> bool:
+    """True if a write failed only because another connection held the lock
+    for the whole timeout, so the same write can work later."""
+    return (isinstance(e, sqlite3.OperationalError)
+            and (getattr(e, "sqlite_errorcode", 0) & 0xFF) == sqlite3.SQLITE_BUSY)
+
 
 _VALID_TABLES = frozenset({
     "window_events", "browser_events",
@@ -690,14 +716,9 @@ class Database:
     def open(self) -> None:
         """Open the database, apply pragmas, and ensure schema exists."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(
-            str(self.path),
-            check_same_thread=False,
-            timeout=10.0,
-        )
+        self._conn = connect(self.path)
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=NORMAL")
-        self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.execute("PRAGMA cache_size=-8000")  # 8 MB cache
         self._conn.executescript(_SCHEMA)
@@ -726,6 +747,14 @@ class Database:
 
     # ── writes ──────────────────────────────────────────────────────────
 
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """The shared connection, held by this thread alone. What the block
+        writes is saved together, or not at all if it raises."""
+        conn = self._ensure_conn()
+        with self._lock, conn:
+            yield conn
+
     def batch_insert(self, table: str, columns: list[str], rows: list[tuple]) -> None:
         """Insert many rows in a single transaction.
 
@@ -742,10 +771,8 @@ class Database:
         verb = "INSERT OR IGNORE" if table in _KEYED_TABLES else "INSERT"
         sql = f"{verb} INTO {table} ({col_names}) VALUES ({placeholders})"
 
-        conn = self._ensure_conn()
-        with self._lock:
-            with conn:
-                conn.executemany(sql, rows)
+        with self.transaction() as conn:
+            conn.executemany(sql, rows)
 
     def insert_one(self, table: str, columns: list[str], values: tuple) -> None:
         """Insert a single row."""
@@ -795,10 +822,8 @@ class Database:
 
     def executemany(self, sql: str, rows: list[tuple]) -> None:
         """Run one write statement for many parameter rows, in a transaction."""
-        conn = self._ensure_conn()
-        with self._lock:
-            with conn:
-                conn.executemany(sql, rows)
+        with self.transaction() as conn:
+            conn.executemany(sql, rows)
 
     def exists(self, sql: str, params: tuple = ()) -> bool:
         """True if ``sql`` returns at least one row."""
@@ -821,8 +846,7 @@ class Database:
 
     def set_watermark(self, collector_name: str, watermark: str, run_ts: float) -> None:
         """Upsert the watermark for a collector."""
-        conn = self._ensure_conn()
-        with self._lock:
+        with self.transaction() as conn:
             conn.execute(
                 """INSERT INTO collector_state (collector_name, last_watermark, last_run_timestamp)
                    VALUES (?, ?, ?)
@@ -831,18 +855,15 @@ class Database:
                        last_run_timestamp = excluded.last_run_timestamp""",
                 (collector_name, watermark, run_ts),
             )
-            conn.commit()
 
     def forget_run_statuses(self, keep: set[str]) -> None:
         """Drop the run status of collectors that no longer run, so a removed
         collector doesn't show as stopped forever."""
-        conn = self._ensure_conn()
-        with self._lock:
+        with self.transaction() as conn:
             names = [n for (n,) in conn.execute(
                 "SELECT collector_name FROM collector_state WHERE collector_name LIKE 'run:%'")]
             gone = [(n,) for n in names if n[len("run:"):] not in keep]
             conn.executemany("DELETE FROM collector_state WHERE collector_name = ?", gone)
-            conn.commit()
 
     def upsert_claude_sessions(self, rows: list[tuple]) -> None:
         """Merge (session_id, project_path, cwd, title, first_prompt, first_ts, last_ts) rows.
@@ -852,25 +873,23 @@ class Database:
         """
         if not rows:
             return
-        conn = self._ensure_conn()
-        with self._lock:
-            with conn:
-                conn.executemany(
-                    """INSERT INTO claude_sessions
-                         (session_id, project_path, cwd, title, first_prompt, first_ts, last_ts)
-                       VALUES (?, ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''),
-                               NULLIF(?, 0), NULLIF(?, 0))
-                       ON CONFLICT(session_id) DO UPDATE SET
-                         project_path = COALESCE(project_path, excluded.project_path),
-                         cwd = COALESCE(cwd, excluded.cwd),
-                         title = COALESCE(excluded.title, title),
-                         first_prompt = COALESCE(first_prompt, excluded.first_prompt),
-                         first_ts = MIN(COALESCE(first_ts, excluded.first_ts),
-                                        COALESCE(excluded.first_ts, first_ts)),
-                         last_ts = MAX(COALESCE(last_ts, excluded.last_ts),
-                                       COALESCE(excluded.last_ts, last_ts))""",
-                    rows,
-                )
+        with self.transaction() as conn:
+            conn.executemany(
+                """INSERT INTO claude_sessions
+                     (session_id, project_path, cwd, title, first_prompt, first_ts, last_ts)
+                   VALUES (?, ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''),
+                           NULLIF(?, 0), NULLIF(?, 0))
+                   ON CONFLICT(session_id) DO UPDATE SET
+                     project_path = COALESCE(project_path, excluded.project_path),
+                     cwd = COALESCE(cwd, excluded.cwd),
+                     title = COALESCE(excluded.title, title),
+                     first_prompt = COALESCE(first_prompt, excluded.first_prompt),
+                     first_ts = MIN(COALESCE(first_ts, excluded.first_ts),
+                                    COALESCE(excluded.first_ts, first_ts)),
+                     last_ts = MAX(COALESCE(last_ts, excluded.last_ts),
+                                   COALESCE(excluded.last_ts, last_ts))""",
+                rows,
+            )
 
     # ── health ──────────────────────────────────────────────────────────
 
