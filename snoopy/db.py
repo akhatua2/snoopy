@@ -13,7 +13,7 @@ import logging
 import sqlite3
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -748,7 +748,7 @@ class Database:
     # ── writes ──────────────────────────────────────────────────────────
 
     @contextmanager
-    def transaction(self) -> Iterator[sqlite3.Connection]:
+    def transaction(self) -> Generator[sqlite3.Connection, None, None]:
         """The shared connection, held by this thread alone. What the block
         writes is saved together, or not at all if it raises."""
         conn = self._ensure_conn()
