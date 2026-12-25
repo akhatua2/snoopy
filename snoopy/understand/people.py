@@ -20,7 +20,7 @@ from collections import Counter
 
 from snoopy import journal
 from snoopy.understand import mid
-from snoopy.understand.recover import recover, where
+from snoopy.understand.recover import failed, worked
 
 log = logging.getLogger(__name__)
 
@@ -188,8 +188,9 @@ def update(conn: sqlite3.Connection, provider, now: float) -> int:
         return 0
     _last[0] = now
     try:
-        return step(conn, provider, now)
+        n = step(conn, provider, now)
     except Exception as e:  # noqa: BLE001 - try again next pass
-        recover(conn)
-        log.warning("[people] failed at %s: %s", where(e), e)
+        failed(conn, "people", e)
         return 0
+    worked(conn, "people")
+    return n

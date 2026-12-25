@@ -32,7 +32,7 @@ from snoopy.collectors.base import BaseCollector
 from snoopy.db import connect
 from snoopy.understand import day, high, ledger, mail, mid, notes, people, slices, story
 from snoopy.understand.provider import get_provider
-from snoopy.understand.recover import recover, where
+from snoopy.understand.recover import failed, worked
 
 log = logging.getLogger(__name__)
 
@@ -93,10 +93,10 @@ class Understander:
         if now - self.mail_failed_at >= _BACKOFF_S:
             try:
                 done["mail"] = mail.sort(self.conn, self.provider, now)
+                worked(self.conn, "mail")
             except Exception as e:  # noqa: BLE001
-                recover(self.conn)
                 self.mail_failed_at = now
-                log.warning("[understand] mail sort failed at %s: %s", where(e), e)
+                failed(self.conn, "mail", e)
         # The 5-minute slices keep their own queue and never give up (see
         # snoopy.understand.slices), so they run apart from the backoff below.
         try:
@@ -109,9 +109,9 @@ class Understander:
             if done["stories"]:  # have its screenshots ready before the window asks
                 from snoopy.app import data
                 data.warm(self.conn, dt.date.fromtimestamp(now).isoformat(), now)
+            worked(self.conn, "slices")
         except Exception as e:  # noqa: BLE001 - keep the daemon alive
-            recover(self.conn)
-            log.warning("[understand] slices pass failed at %s: %s", where(e), e)
+            failed(self.conn, "slices", e)
         # To do, Done and people's threads read the same items; each keeps its own
         # pace and never blocks the rest.
         done["ledger"] = ledger.update(self.conn, self.provider, now)
@@ -125,11 +125,10 @@ class Understander:
             done["labels"] += day.label_rows(self.conn, self.provider, _midnight(now), now)
             day.keep_thumbs(self.conn, day.today_rows(self.conn, now))
             done["labels"] += day.backfill(self.conn, self.provider, now)
+            worked(self.conn, "notes")
         except Exception as e:  # noqa: BLE001 - keep the daemon alive
-            recover(self.conn)
             self.failed_at = now
-            log.warning("[understand] pass failed at %s, pausing %d min: %s", where(e),
-                        _BACKOFF_S // 60, e)
+            failed(self.conn, "notes", e, f", pausing {_BACKOFF_S // 60} min")
         return done
 
     def _label(self, now: float) -> int:

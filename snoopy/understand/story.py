@@ -28,7 +28,7 @@ from dataclasses import asdict, dataclass, field
 
 from snoopy import journal
 from snoopy.understand import slices
-from snoopy.understand.recover import recover
+from snoopy.understand.recover import failed, worked
 from snoopy.understand.slices import Item
 
 log = logging.getLogger(__name__)
@@ -329,10 +329,10 @@ def update(conn: sqlite3.Connection, provider, now: float) -> int:
             continue   # a past day waits until all its slices are read
         try:
             write(conn, provider, d, now)
+            worked(conn, "story")
             calls += 1
         except Exception as e:  # noqa: BLE001 - try again next pass
-            recover(conn)
-            log.warning("[story] %s failed: %s", d, e)
+            failed(conn, "story", e, f" for {d}")
             break
         if calls >= 2:
             break

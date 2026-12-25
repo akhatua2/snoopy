@@ -35,6 +35,7 @@ from pathlib import Path
 
 import snoopy.config as config
 from snoopy.db import connect
+from snoopy.understand.recover import failed, worked
 
 log = logging.getLogger(__name__)
 
@@ -471,8 +472,9 @@ def label_sessions(conn: sqlite3.Connection, sessions: list[Session], progress=N
             else:
                 out = json.loads(_ollama(prompt, _LABEL_SCHEMA))
         except (OSError, ValueError, KeyError) as e:
-            log.warning("labelling failed for session at %s: %s", s.start, e)
+            failed(conn, "labels", e, f" for the session at {s.start:.0f}")
             continue
+        worked(conn, "labels")
         s.title, s.summary = out["title"].strip(), out["summary"].strip()
         s.category, s.project = out["category"], out["project"].strip()
         s.outcome = out.get("outcome", "").strip()

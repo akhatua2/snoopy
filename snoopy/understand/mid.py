@@ -32,7 +32,7 @@ from dataclasses import asdict, dataclass, field, fields
 from snoopy import journal
 from snoopy.db import connect
 from snoopy.understand import presence, slices
-from snoopy.understand.recover import recover
+from snoopy.understand.recover import failed, worked
 from snoopy.understand.slices import SLICE_S, Item
 
 log = logging.getLogger(__name__)
@@ -712,9 +712,9 @@ def update(conn: sqlite3.Connection, provider, now: float, max_calls: int = 3) -
         try:
             n = step(conn, provider, now)
         except Exception as e:  # noqa: BLE001 - try again next pass
-            recover(conn)
-            log.warning("[mid] failed: %s", e)
+            failed(conn, "mid", e)
             break
+        worked(conn, "mid")
         if not n:
             break
         calls += 1

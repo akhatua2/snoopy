@@ -28,7 +28,7 @@ import uuid
 from snoopy import journal
 from snoopy.db import connect
 from snoopy.understand import mid
-from snoopy.understand.recover import recover
+from snoopy.understand.recover import failed, worked
 
 log = logging.getLogger(__name__)
 
@@ -394,9 +394,9 @@ def update(conn: sqlite3.Connection, provider, now: float, max_calls: int = 2) -
         try:
             n = step(conn, provider, now)
         except Exception as e:  # noqa: BLE001 - try again next pass
-            recover(conn)
-            log.warning("[high] failed: %s", e)
+            failed(conn, "high", e)
             break
+        worked(conn, "high")
         if not n:
             break
         calls += 1
