@@ -261,6 +261,78 @@ def test_fetch_all_follows_pages(monkeypatch):
         return {"data": [{"day": "a"}], "next_token": "t1"}
 
     monkeypatch.setattr(oura, "_api_get", fake_get)
-    got = oura._fetch_all("x", "2026-01-01", "2026-12-01")
+    got = oura._fetch_all("x", {"daily_sleep": "2026-01-01"}, "2026-12-01")
     assert [i["day"] for i in got["daily_sleep"]] == ["a", "b"]
     assert ("daily_sleep", "t1") in calls
+
+
+class _FakeOura:
+    """Answers like Oura: one score per day from start_date to end_date."""
+
+    def __init__(self):
+        self.down: set[str] = set()
+        self.asked: dict[str, str] = {}   # endpoint -> start day it was last asked for
+
+    def get(self, ep, params, token):
+        from datetime import date, timedelta
+        self.asked[ep] = params["start_date"]
+        if ep in self.down:
+            raise OSError("no network")
+        day = date.fromisoformat(params["start_date"])
+        last = min(date.fromisoformat(params["end_date"]), self.newest)
+        out = []
+        while day <= last:
+            out.append({"day": day.isoformat(), "score": 70})
+            day += timedelta(days=1)
+        return {"data": out}
+
+
+@pytest.fixture
+def ring(buf, db, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    from snoopy.collectors import oura
+    fake = _FakeOura()
+    fake.today = datetime.now(timezone.utc).date()
+    fake.newest = fake.today - timedelta(days=10)
+    monkeypatch.setattr(oura, "_api_get", fake.get)
+    monkeypatch.setattr(oura.config, "OURA_PAT", "fake-token")
+    fake.collector = OuraCollector(buf, db)
+    fake.collector.setup()
+    return fake
+
+
+def _missing_readiness(db):
+    return [r[0] for r in db._ensure_conn().execute(
+        "SELECT day FROM oura_daily WHERE readiness_score IS NULL ORDER BY day")]
+
+
+def test_a_failed_request_keeps_the_scores_already_saved(ring, db):
+    ring.collector.collect()
+    assert _missing_readiness(db) == []
+    ring.down = {"daily_readiness"}
+    ring.collector.collect()
+    assert _missing_readiness(db) == []
+
+
+def test_a_failed_request_is_asked_for_again_until_it_works(ring, db):
+    ring.collector.collect()
+    # Ten new days arrive while readiness can't be fetched, twice in a row.
+    ring.newest = ring.today
+    ring.down = {"daily_readiness"}
+    ring.collector.collect()
+    ring.collector.collect()
+    assert len(_missing_readiness(db)) == 10
+    ring.down = set()
+    ring.collector.collect()
+    assert _missing_readiness(db) == []
+    # Caught up, so it goes back to asking for the same days as the rest.
+    ring.collector.collect()
+    assert len(set(ring.asked.values())) == 1
+
+
+def test_a_failed_request_marks_the_run_as_failed(ring):
+    ring.collector._cycle_error = None
+    ring.down = {"daily_readiness"}
+    ring.collector.collect()
+    assert "daily_readiness" in ring.collector._cycle_error

@@ -3,6 +3,8 @@
 Checks every few hours. Fetches from two days before the last stored day
 (so late ring syncs and timezone edges get filled in), or the last 30 days on a
 first run, so any gap backfills by itself. Upserts into oura_daily keyed on day.
+A request that fails leaves what's saved alone, and is asked for again from the
+same day until it works.
 """
 
 import json
@@ -27,16 +29,6 @@ _ENDPOINTS = [
     "daily_spo2",
 ]
 
-_UPSERT_COLS = [
-    "timestamp", "day", "sleep_score", "readiness_score", "activity_score",
-    "total_sleep_s", "deep_sleep_s", "rem_sleep_s", "light_sleep_s",
-    "awake_time_s", "bedtime_start", "bedtime_end",
-    "avg_heart_rate", "avg_hrv", "lowest_heart_rate", "avg_breath",
-    "sleep_efficiency", "temperature_deviation",
-    "steps", "active_calories", "spo2_percentage",
-    "stress_high", "recovery_high", "first_seen", "last_seen",
-]
-
 
 def _api_get(endpoint: str, params: dict, token: str) -> dict:
     """GET request to Oura API v2. Returns parsed JSON."""
@@ -49,10 +41,11 @@ def _api_get(endpoint: str, params: dict, token: str) -> dict:
         return json.loads(resp.read())
 
 
-def _fetch_all(token: str, start_date: str, end_date: str) -> dict[str, list]:
-    """Fetch all endpoints for a date range. Returns {endpoint: data_list}."""
+def _fetch_all(token: str, starts: dict[str, str], end_date: str) -> dict[str, list]:
+    """Fetch each endpoint from its own start day. Returns {endpoint: data_list},
+    without the ones that failed: "no answer" isn't the same as "no data"."""
     results = {}
-    for ep in _ENDPOINTS:
+    for ep, start_date in starts.items():
         try:
             params = {"start_date": start_date, "end_date": end_date}
             items: list = []
@@ -65,7 +58,6 @@ def _fetch_all(token: str, start_date: str, end_date: str) -> dict[str, list]:
             results[ep] = items
         except Exception:
             log.exception("[oura] failed to fetch %s", ep)
-            results[ep] = []
     return results
 
 
@@ -164,9 +156,22 @@ class OuraCollector(BaseCollector):
         start = _start_day(self.db, today).isoformat()
         end = (today + timedelta(days=1)).isoformat()
 
-        raw = _fetch_all(self._token, start, end)
-        merged = _merge_by_day(raw)
+        # {endpoint: day} for requests that failed and haven't worked since
+        owed: dict[str, str] = json.loads(self.get_watermark() or "{}")
+        starts = {ep: min(start, owed.get(ep, start)) for ep in _ENDPOINTS}
+        raw = _fetch_all(self._token, starts, end)
+        failed = {ep: day for ep, day in starts.items() if ep not in raw}
+        if failed:
+            # Noted before saving the rest, which moves the start day on.
+            self.set_watermark(json.dumps({**owed, **failed}))
+            self.soft_error(f"couldn't fetch {', '.join(failed)}, will ask again")
 
+        self._save(_merge_by_day(raw), now)
+        if owed.keys() - failed.keys():
+            self.set_watermark(json.dumps(failed))
+
+    def _save(self, merged: dict[str, dict], now: float) -> None:
+        """Save each day, changing only what Oura answered about it."""
         if not merged:
             return
 
@@ -174,31 +179,24 @@ class OuraCollector(BaseCollector):
 
         with self.db.transaction() as conn:
             for day, data in merged.items():
-                vals = tuple(
-                    data.get(col) for col in _UPSERT_COLS
-                    if col not in ("timestamp", "day", "first_seen", "last_seen")
-                )
                 # Check if row exists
                 existing = conn.execute(
                     "SELECT id FROM oura_daily WHERE day = ?", (day,)
                 ).fetchone()
 
                 if existing:
-                    set_clause = ", ".join(
-                        f"{col} = ?" for col in _UPSERT_COLS
-                        if col not in ("timestamp", "day", "first_seen", "last_seen")
-                    )
+                    set_clause = ", ".join(f"{col} = ?" for col in (*data, "last_seen"))
                     conn.execute(
-                        f"UPDATE oura_daily SET {set_clause}, last_seen = ? "
-                        f"WHERE day = ?",
-                        vals + (now, day),
+                        f"UPDATE oura_daily SET {set_clause} WHERE day = ?",
+                        (*data.values(), now, day),
                     )
                 else:
-                    placeholders = ", ".join("?" for _ in _UPSERT_COLS)
-                    col_names = ", ".join(_UPSERT_COLS)
+                    row = {"timestamp": now, "day": day, **data,
+                           "first_seen": now, "last_seen": now}
                     conn.execute(
-                        f"INSERT INTO oura_daily ({col_names}) VALUES ({placeholders})",
-                        (now, day, *vals, now, now),
+                        f"INSERT INTO oura_daily ({', '.join(row)})"
+                        f" VALUES ({', '.join('?' for _ in row)})",
+                        tuple(row.values()),
                     )
                 upserted += 1
 
