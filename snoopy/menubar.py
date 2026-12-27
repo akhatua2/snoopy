@@ -1496,6 +1496,11 @@ class StatusBarController(NSObject):
         AppKit.NSWorkspace.sharedWorkspace().notificationCenter().addObserver_selector_name_object_(
             self, "motionSettingChanged:",
             AppKit.NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification, None)
+        # The clock stops while the cat is hidden (see _animate). For any of
+        # our windows, so it still works if macOS replaces the cat's.
+        NSNotificationCenter.defaultCenter().addObserver_selector_name_object_(
+            self, "visibilityChanged:",
+            AppKit.NSWindowDidChangeOcclusionStateNotification, None)
         NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
             5.0, self, "checkDaemon:", None, True
         )
@@ -1877,6 +1882,12 @@ class StatusBarController(NSObject):
             self._icon_key = key
             self._item.button().setImage_(cat_icon.render(p, mono=True, height=18))
         panel_open = self._panel.isVisible()
+        if not panel_open and self._pill.state == rec_pill.IDLE and self._menu_bar_hidden():
+            # The screen is locked or off, or an app is full screen: nobody
+            # can see the cat, so it stops until visibilityChanged_.
+            self._watch_mouse(False)
+            self._next_tick(None)
+            return
         if panel_open:
             self._sw.setNeedsDisplay_(True)  # the knob cat blinks and breathes
             if not self._model_strip.isHidden() and self._setup_key is None:
@@ -1889,12 +1900,13 @@ class StatusBarController(NSObject):
         self._next_tick(cat_icon.idle_still_for(t, _FPS, reduce) if still else 0.0)
 
     @objc.python_method
-    def _next_tick(self, nap: float):
+    def _next_tick(self, nap: float | None):
         """Tick _FPS times a second, or, when nothing will change for `nap`
-        seconds, sleep until then. A ticking cat woke the panel 12 times a
-        second, though the idle cat's frame changes on about one tick in five."""
+        seconds, sleep until then. None stops the clock. A ticking cat woke
+        the panel 12 times a second, though the idle cat's frame changes on
+        about one tick in five."""
         every = NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_
-        if nap <= 1.0 / _FPS:
+        if nap is not None and nap <= 1.0 / _FPS:
             if self._nap is not None:
                 self._nap.invalidate()
                 self._nap = None
@@ -1906,7 +1918,7 @@ class StatusBarController(NSObject):
             self._tick = None
         if self._nap is not None:
             self._nap.invalidate()
-        self._nap = every(nap, self, "animate:", None, False)
+        self._nap = None if nap is None else every(nap, self, "animate:", None, False)
 
     @objc.python_method
     def _watch_mouse(self, on: bool):
@@ -1936,8 +1948,8 @@ class StatusBarController(NSObject):
     @objc.python_method
     def _wake(self):
         """Something other than the clock changed the cat or the pill: draw
-        it now instead of at the end of a nap."""
-        if self._nap is not None:
+        it now, whether the clock is napping or stopped."""
+        if self._tick is None:
             self._animate()
 
     # ── Record pill ─────────────────────────────────────────────────────
@@ -2376,6 +2388,11 @@ class StatusBarController(NSObject):
 
     @objc.typedSelector(b"v@:@")
     def animate_(self, _timer):
+        self._animate()
+
+    @objc.typedSelector(b"v@:@")
+    def visibilityChanged_(self, _note):
+        """The cat may have come into view, or gone out of it."""
         self._animate()
 
     @objc.typedSelector(b"v@:@")
