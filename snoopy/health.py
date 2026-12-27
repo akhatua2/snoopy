@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import snoopy.config as config
+from snoopy.collectors.applifecycle import newest_launch
 
 _MESSAGES_DB = Path("~/Library/Messages/chat.db").expanduser()
 
@@ -132,7 +133,9 @@ CHECKS: tuple[Check, ...] = (
     Check("battery", "battery_events", None, 6),
     Check("location", "location_events", None, 12, "needs Location Services"),
     Check("dock", "dock_events", None, 12, "needs Accessibility"),
-    Check("apps", "app_events", None, 24),
+    # Rows only when an app opens or quits, and most stay open for days, so
+    # only flag a launch the collector missed.
+    Check("apps", "app_events", None, 24, evidence_fn=newest_launch),
     # Push-based: quiet folders mean no rows, so only flag a change the
     # watcher missed.
     Check("files", "file_events", None, 24, evidence_fn=_newest_watched_change),

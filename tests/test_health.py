@@ -1,6 +1,7 @@
 """Tests for the collector health/staleness checks."""
 
 import time
+from dataclasses import replace
 
 import pytest
 
@@ -78,6 +79,20 @@ class TestEvidenceFnChecks:
     def test_stale_when_a_change_was_missed(self, conn, monkeypatch):
         now = time.time()
         assert self._run(conn, monkeypatch, now - 60, now - 48 * 3600, now) == "stale"
+
+
+def test_apps_are_judged_by_launches_not_the_clock(conn, monkeypatch):
+    now = time.time()
+    conn.execute("INSERT INTO app_events (timestamp, event_type) VALUES (?, 'quit')",
+                 (now - 48 * 3600,))
+    conn.execute("INSERT INTO daemon_health (timestamp, event_type) VALUES (?, 'heartbeat')",
+                 (now - 60,))
+    apps = next(c for c in health.CHECKS if c.name == "apps")
+    assert apps.evidence_fn is not None
+    for opened, status in ((None, "ok"), (now - 60, "stale")):
+        monkeypatch.setattr(health, "CHECKS",
+                            (replace(apps, evidence_fn=lambda since, t=opened: t),))
+        assert health.run_checks(conn, now=now)[0].status == status
 
 
 def test_files_before_snoopy_ran_are_not_missed(conn, monkeypatch):

@@ -223,6 +223,7 @@ APP_EXCLUDED = frozenset({
     # were screencaptureui alone)
     "screencaptureui", "FolderActionsDispatcher", "UniversalControl",
     "TextInputSwitcher", "System Events", "Photos", "Books", "Podcasts",
+    "Python", "python",   # a script's interpreter, which ships as an .app
 })
 
 # ── Filesystem noise ─────────────────────────────────────────────────
