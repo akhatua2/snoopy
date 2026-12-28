@@ -211,3 +211,52 @@ def test_a_rarely_run_collectors_share_counts_the_time_since_it_started():
     st = {"last_ok": now - 590, "interval": 1800, "cpu_s": 0.6, "cpu_since": now - 600, "runs": 1}
     c.execute("INSERT INTO collector_state VALUES ('run:calendar', ?)", (json.dumps(st),))
     assert run_statuses(c, now)[0].cpu_share == 0.001
+
+
+class TestTimeAwayIsNotSilence:
+    """A locked or sleeping Mac gives the window, battery and network
+    collectors nothing to record; only silence while it's used counts."""
+
+    NOW = 1_800_000_000.0
+
+    def _status(self, conn, name, events, last_row_h):
+        """Status of one real check; times are hours before now."""
+        table = next(c.table for c in health.CHECKS if c.name == name)
+        # Fill whichever other columns this table insists on.
+        needed = [row[1] for row in conn.execute(f"PRAGMA table_info({table})")
+                  if row[3] and row[4] is None and row[1] not in ("id", "timestamp")]
+        conn.execute(
+            f"INSERT INTO {table} ({', '.join(['timestamp', *needed])})"
+            f" VALUES ({', '.join('?' * (1 + len(needed)))})",
+            (self.NOW - last_row_h * 3600, *["x"] * len(needed)))
+        conn.executemany(
+            "INSERT INTO system_events (timestamp, event_type) VALUES (?, ?)",
+            [(self.NOW - h * 3600, kind) for h, kind in events])
+        conn.execute("INSERT INTO daemon_health (timestamp, event_type) VALUES (?, 'heartbeat')",
+                     (self.NOW - 60,))
+        return next(r for r in health.run_checks(conn, now=self.NOW) if r.name == name).status
+
+    @pytest.mark.parametrize("name", ["window", "network", "battery", "location", "dock"])
+    def test_ok_after_a_day_away(self, conn, name):
+        assert self._status(conn, name, [(20, "lock"), (19.9, "sleep")], 20.1) == "ok"
+
+    def test_ok_just_after_coming_back(self, conn):
+        events = [(18, "lock"), (17.9, "sleep"), (0.1, "wake"), (0.09, "unlock")]
+        assert self._status(conn, "window", events, 18) == "ok"
+
+    def test_ok_when_woken_but_never_unlocked(self, conn):
+        events = [(30, "lock"), (29, "sleep"), (20, "wake")]
+        assert self._status(conn, "window", events, 29.5) == "ok"
+
+    def test_stale_when_silent_while_in_use(self, conn):
+        assert self._status(conn, "window", [(30, "lock"), (20, "unlock")], 19) == "stale"
+
+    def test_use_adds_up_across_breaks(self, conn):
+        events = [(30, "lock"), (22, "unlock"), (14, "lock"), (6, "unlock")]
+        assert self._status(conn, "window", events, 24) == "stale"
+
+    def test_stale_when_locks_were_never_recorded(self, conn):
+        assert self._status(conn, "window", [], 13) == "stale"
+
+    def test_apps_that_record_while_locked_still_go_by_the_clock(self, conn):
+        assert self._status(conn, "mail", [(60, "lock")], 60) == "stale"
