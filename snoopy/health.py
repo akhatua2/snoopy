@@ -14,7 +14,8 @@ against the freshest evidence that there was something to write:
   - collectors with no discrete source file (window, network, dock, …): if
     the daemon itself has been alive and recording heartbeats but the
     collector has produced nothing for a long time, that is suspicious too,
-    though less certain (e.g. calendar/mail need network).
+    though less certain (e.g. calendar/mail need network). The ones that only
+    record while you use the Mac are judged by hours of use, not the clock.
 
 This intentionally does not look at screen content or add any new capture;
 it only reads timestamps already being recorded.
@@ -140,6 +141,12 @@ CHECKS: tuple[Check, ...] = (
 )
 
 
+# These have nothing to record while the Mac is locked or asleep, so their
+# max_gap_hours counts hours of use: judged by the clock, a long time
+# away looked like a stuck collector.
+_ONLY_IN_USE = frozenset({"window", "network", "battery", "location", "dock"})
+
+
 def stale_names(conn: sqlite3.Connection) -> set[str]:
     """Checks the daemon last logged as stale and not since recovered."""
     stale: set[str] = set()
@@ -223,6 +230,35 @@ def _last_wake(conn: sqlite3.Connection) -> float:
     return float(row[0] or 0) if row else 0.0
 
 
+def _in_use_s(conn: sqlite3.Connection, since: float, now: float) -> float:
+    """Seconds between ``since`` and ``now`` with the Mac awake and unlocked.
+
+    Time with no lock or sleep recorded counts as use, so if those stop being
+    recorded while unlocked, a stuck collector is still reported.
+    """
+    def off_at_start(off: str, on: str) -> bool:
+        row = conn.execute(
+            "SELECT event_type FROM system_events WHERE event_type IN (?, ?)"
+            " AND timestamp <= ? ORDER BY timestamp DESC, id DESC LIMIT 1",
+            (off, on, since)).fetchone()
+        return row is not None and row[0] == off
+
+    locked, asleep = off_at_start("lock", "unlock"), off_at_start("sleep", "wake")
+    used, at = 0.0, since
+    for ts, kind in conn.execute(
+            "SELECT timestamp, event_type FROM system_events"
+            " WHERE event_type IN ('lock', 'unlock', 'sleep', 'wake')"
+            " AND timestamp > ? AND timestamp <= ? ORDER BY timestamp, id", (since, now)):
+        if not (locked or asleep):
+            used += ts - at
+        at = ts
+        if kind in ("lock", "unlock"):
+            locked = kind == "lock"
+        else:
+            asleep = kind == "sleep"
+    return used if locked or asleep else used + now - at
+
+
 def _daemon_alive_since(conn: sqlite3.Connection, since: float) -> bool:
     row = conn.execute(
         "SELECT 1 FROM daemon_health WHERE event_type = 'heartbeat' AND timestamp > ? LIMIT 1",
@@ -283,7 +319,10 @@ def run_checks(conn: sqlite3.Connection, now: float | None = None) -> list[Resul
 
         # No discrete source: only flag if the daemon was actually running
         # and recording other collectors during the gap.
-        if last_row is not None and now - last_row <= gap:
+        # A long enough silence by the clock is needed first, so the lock and
+        # sleep times are only read when something might be wrong.
+        if last_row is not None and (now - last_row <= gap or (
+                c.name in _ONLY_IN_USE and _in_use_s(conn, last_row, now) <= gap)):
             results.append(Result(c.name, "ok", last_row, None, c.note))
         elif _daemon_alive_since(conn, now - gap):
             status = "no_data" if last_row is None else "stale"
