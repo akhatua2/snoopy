@@ -11,8 +11,10 @@ No key, no provider: `get_provider()` returns None and nothing is sent.
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import logging
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -25,6 +27,38 @@ from snoopy.understand import sft
 log = logging.getLogger(__name__)
 
 _URL = "https://api.openai.com/v1/responses"
+
+
+# A connection that dies while the Mac sleeps says nothing: the reply was sent
+# to a sleeping Mac, and reading waits for it until the full timeout. So the
+# system asks the other end if it's still there. A live server's own system
+# answers these within a second however long the model thinks, so this never
+# cuts a slow reply short; 30 seconds leaves Wi-Fi time to come back after a wake.
+_PROBE_AFTER_S = 10  # quiet for this long: start asking
+_PROBE_EVERY_S = 5
+_PROBES = 4          # unanswered in a row: the connection is dead
+_DEAD_AFTER_S = _PROBE_AFTER_S + _PROBE_EVERY_S * _PROBES
+# The same limit for a request that was still being sent. From netinet/tcp.h;
+# Python has no name for it.
+_TCP_RXT_CONNDROPTIME = 0x80
+
+
+class _Connection(http.client.HTTPSConnection):
+    """HTTPS that notices when the other end is gone."""
+
+    def connect(self) -> None:
+        super().connect()
+        tcp = socket.IPPROTO_TCP
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        self.sock.setsockopt(tcp, socket.TCP_KEEPALIVE, _PROBE_AFTER_S)
+        self.sock.setsockopt(tcp, socket.TCP_KEEPINTVL, _PROBE_EVERY_S)
+        self.sock.setsockopt(tcp, socket.TCP_KEEPCNT, _PROBES)
+        self.sock.setsockopt(tcp, _TCP_RXT_CONNDROPTIME, _DEAD_AFTER_S)
+
+
+class _HTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_Connection, req)
 
 
 class ModelError(RuntimeError):
@@ -127,9 +161,10 @@ class OpenAIProvider:
             _URL, data=json.dumps(body).encode(),
             headers={"Authorization": f"Bearer {self.api_key}",
                      "Content-Type": "application/json"})
+        opener = urllib.request.build_opener(_HTTPSHandler)
         for attempt in range(3):
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
+                with opener.open(req, timeout=self.timeout_s) as resp:
                     return json.load(resp)
             except urllib.error.HTTPError as e:
                 detail = e.read()[:500].decode(errors="replace")
@@ -137,7 +172,7 @@ class OpenAIProvider:
                     time.sleep(2 ** attempt)
                     continue
                 raise ModelError(f"HTTP {e.code}: {detail}") from None
-            except (urllib.error.URLError, TimeoutError) as e:
+            except (OSError, http.client.IncompleteRead) as e:  # the connection failed or dropped
                 if attempt < 2:
                     time.sleep(2 ** attempt)
                     continue
