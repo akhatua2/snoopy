@@ -24,6 +24,8 @@ import math
 import sqlite3
 from dataclasses import asdict, dataclass
 
+from snoopy.db import CHAT_IN
+
 SLICE_S = 300
 MIN_INPUT_S = 5          # less than this is a nudge, not someone at the Mac
 LONGEST_ROW_S = 12 * 3600   # no window or playback row runs longer than this
@@ -146,8 +148,7 @@ def measure(conn: sqlite3.Connection, a: float, b: float | None = None) -> Prese
     sent = (_one(conn, "SELECT COUNT(*) FROM message_events WHERE is_from_me = 1"
                        " AND timestamp >= ? AND timestamp < ?", (a, b))
             + _one(conn, "SELECT COUNT(*) FROM chat_messages WHERE from_me = 1"
-                         " AND coalesce(sent_at, timestamp) >= ?"
-                         " AND coalesce(sent_at, timestamp) < ?", (a, b)))
+                         f" AND {CHAT_IN}", (a, b, a, b)))
     prompts = (_one(conn, "SELECT COUNT(*) FROM claude_events WHERE message_type = 'user'"
                           " AND timestamp >= ? AND timestamp < ?", (a, b))
                + _one(conn, "SELECT COUNT(*) FROM agent_messages WHERE role = 'user'"

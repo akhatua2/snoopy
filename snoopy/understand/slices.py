@@ -38,6 +38,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from snoopy import config, journal
+from snoopy.db import CHAT_IN
 from snoopy.understand import pages, presence, watching
 from snoopy.understand.provider import ModelError
 
@@ -497,9 +498,8 @@ def _links_sent(conn, a: float, b: float) -> list[tuple[float, str, str]]:
                         " AND content_preview LIKE '%http%'", (a, b))
             + _rows(conn, "SELECT coalesce(sent_at, timestamp), CASE WHEN from_me THEN 'you'"
                           " ELSE sender END, text FROM chat_messages"
-                          " WHERE coalesce(sent_at, timestamp) >= ?"
-                          " AND coalesce(sent_at, timestamp) < ? AND text LIKE '%http%'",
-                    (a, b))):
+                          f" WHERE {CHAT_IN} AND text LIKE '%http%' ORDER BY id",
+                    (a, b, a, b))):
         for m in _URL.finditer(text or ""):
             out.append((ts, who or "someone", m.group(1).rstrip("/.,)")))
     return out
@@ -584,8 +584,8 @@ def timeline(conn: sqlite3.Connection, a: float, b: float,
     earlier: set[tuple] = set()   # threads already given their lead-up
     for ts, app, chat, who, text, mine, sent, seen in _rows(
             conn, "SELECT coalesce(sent_at, timestamp), app, chat, sender, text, from_me,"
-                  " sent_at, timestamp FROM chat_messages WHERE coalesce(sent_at, timestamp) >= ?"
-                  " AND coalesce(sent_at, timestamp) < ?", (a, b)):
+                  f" sent_at, timestamp FROM chat_messages WHERE {CHAT_IN} ORDER BY id",
+            (a, b, a, b)):
         if sent is not None and _day_shifted(conn, app, chat, who, text, sent):
             continue
         if sent is None and _there_when_opened(conn, app, chat, ts):
