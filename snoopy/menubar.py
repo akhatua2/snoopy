@@ -15,6 +15,7 @@ palette, muted.
 """
 
 import functools
+import importlib
 import logging
 import os
 import signal
@@ -2558,6 +2559,32 @@ _keep_alive = []
 
 _PIDFILE = Path(__file__).resolve().parent.parent / "data" / "menubar.pid"
 
+# Code that would otherwise be read from disk the first time it's needed,
+# such as when you first open a chat. After an update that would put new code
+# next to the old code already in memory, and the two may not fit together.
+# test_menubar_one_version checks that nothing is missing here.
+_LATER_CODE = (
+    "linus.dataset", "linus.sync",
+    "snoopy.app_icon", "snoopy.collectors._sqlite_ro", "snoopy.collectors.audio",
+    "snoopy.health", "snoopy.journal", "snoopy.screen.sck", "snoopy.setup",
+    "snoopy.summaries", "snoopy.understand.ask", "snoopy.understand.day",
+    "snoopy.understand.high", "snoopy.understand.ledger", "snoopy.understand.leisure",
+    "snoopy.understand.mid", "snoopy.understand.people", "snoopy.understand.presence",
+    "snoopy.understand.provider", "snoopy.understand.slices", "snoopy.understand.story",
+    "snoopy.app.data", "snoopy.app.faces",
+)
+
+
+def load_code() -> None:
+    """Load all of the app's code now, so it stays one version until it's
+    started again."""
+    for name in _LATER_CODE:
+        importlib.import_module(name)
+    try:
+        importlib.import_module("snoopy.app.window")
+    except ImportError as e:  # WebKit bindings missing: onOpenJournal_ opens the files
+        print(f"[menubar] can't load the window: {e}", file=sys.stderr)
+
 
 def main():
     # Days load on a background thread; hand the main thread the GIL back
@@ -2575,6 +2602,7 @@ def main():
             pass
     _PIDFILE.write_text(str(os.getpid()))
 
+    load_code()
     app = AppKit.NSApplication.sharedApplication()
     app.setActivationPolicy_(AppKit.NSApplicationActivationPolicyAccessory)
     ctrl = StatusBarController.alloc().init()
