@@ -596,11 +596,9 @@ def timeline(conn: sqlite3.Connection, a: float, b: float,
             earlier.add((app, chat))
             for ets, ewho, etext, emine in _rows(
                     conn, "SELECT coalesce(sent_at, timestamp), sender, text, from_me"
-                          " FROM chat_messages WHERE app = ? AND chat = ?"
-                          " AND coalesce(sent_at, timestamp) < ?"
-                          " AND coalesce(sent_at, timestamp) > ?"
-                          " ORDER BY coalesce(sent_at, timestamp) DESC LIMIT ?",
-                    (app, chat, a, a - LEADUP_S, LEADUP_N)):
+                          f" FROM chat_messages WHERE app = ? AND chat = ? AND {CHAT_IN}"
+                          " ORDER BY coalesce(sent_at, timestamp) DESC, id LIMIT ?",
+                    (app, chat, a - LEADUP_S, a, a - LEADUP_S, a, LEADUP_N)):
                 ev.append((ets, f"(earlier in this {app} chat, {_hm(ets)}) [{chat}] "
                                 f"{owner if emine else ewho}: {_clip(etext, 200)}"))
         where = ""

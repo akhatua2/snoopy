@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from snoopy.db import Database, connect
-from snoopy.understand import presence, slices
+from snoopy.understand import people, presence, slices
 
 T0 = 1_796_140_800.0   # a slice start
 CHAT = ("INSERT INTO chat_messages (timestamp, app, chat, sender, text, sent_at, from_me, key)"
@@ -47,13 +47,53 @@ def test_a_slice_never_reads_whole_tables(grown):
     slices.has_activity(c, T0, T0 + slices.SLICE_S)
     presence.measure(c, T0)
     c.set_trace_callback(None)
+    scans = _whole_table_reads(c, ran)
+    c.close()
+    assert not scans
+
+
+def _whole_table_reads(c, ran):
     big = ("chat_messages", "audio_events", "clipboard_events")
     looked = [q for q in ran if q.startswith("SELECT") and any(t in q for t in big)]
     assert looked
-    scans = [(row[3], q) for q in looked for row in c.execute("EXPLAIN QUERY PLAN " + q)
-             if row[3].startswith("SCAN") and any(t in row[3] for t in big)]
+    return [(row[3], q) for q in looked for row in c.execute("EXPLAIN QUERY PLAN " + q)
+            if row[3].startswith("SCAN") and any(t in row[3] for t in big)]
+
+
+def test_earlier_messages_and_people_never_read_every_message(grown):
+    with Database(grown):
+        pass
+    c = connect(grown)
+    slices.ensure_schema(c)
+    c.execute(CHAT, (T0 + 5, "on my way", T0 + 5, 1, "new"))
+    c.commit()
+    ran: list[str] = []
+    c.set_trace_callback(ran.append)
+    got = [t for _, t in slices.timeline(c, T0, T0 + slices.SLICE_S)]
+    talked = people.lines(c, "Lunch", T0 - 3600)
+    c.set_trace_callback(None)
+    scans = _whole_table_reads(c, ran)
     c.close()
+    assert sum("(earlier in this slack chat" in t for t in got) == slices.LEADUP_N
+    assert len(talked) == 7
     assert not scans
+
+
+def test_earlier_messages_are_the_last_few_from_that_chat(tmp_path):
+    with Database(tmp_path / "t.db"):
+        pass
+    c = connect(tmp_path / "t.db")
+    for text, seen, sent in (
+            ("too old", T0 - 60, T0 - slices.LEADUP_S - 60), ("fourth back", T0 - 60, T0 - 400),
+            ("third back", T0 - 60, T0 - 300), ("no time shown", T0 - 200, None),
+            ("just before", T0 - 60, T0 - 100), ("my reply", T0 + 5, T0 + 5)):
+        c.execute(CHAT, (seen, text, sent, 1, text))
+    c.execute(CHAT.replace("Lunch", "Work"), (T0 - 50, "other chat", T0 - 50, 0, "w"))
+    c.commit()
+    got = [t for _, t in slices.timeline(c, T0, T0 + slices.SLICE_S)
+           if t.startswith("(earlier")]
+    c.close()
+    assert [t.rsplit(": ", 1)[1] for t in got] == ["third back", "no time shown", "just before"]
 
 
 def test_messages_go_by_when_they_were_sent_or_else_first_seen(tmp_path):
