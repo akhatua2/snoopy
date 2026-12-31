@@ -19,6 +19,7 @@ import time
 from collections import Counter
 
 from snoopy import journal
+from snoopy.db import CHAT_IN
 from snoopy.understand import mid
 from snoopy.understand.recover import failed, worked
 
@@ -28,6 +29,7 @@ KEEP_DAYS = 3
 GAP_S = 60 * 60           # an hour quiet ends a conversation
 TOP_N = 5                 # people who get a thread
 EVERY_S = 15 * 60
+FOREVER = 1e12            # a time no message reaches, for "since a"
 MAX_LINES = 60            # lines of one conversation shown to the model
 
 SCHEMA_SQL = """
@@ -109,7 +111,7 @@ def lines(conn, person: str, a: float) -> list[tuple[float, str, str, str]]:
             out.append((ts, "You" if mine else person, text or "", "Messages"))
     for ts, app, chat, who, text, me in conn.execute(
             "SELECT coalesce(sent_at, timestamp), app, chat, sender, text, from_me"
-            " FROM chat_messages WHERE coalesce(sent_at, timestamp) >= ?", (a,)):
+            f" FROM chat_messages WHERE {CHAT_IN} ORDER BY id", (a, FOREVER, a, FOREVER)):
         room = chat.split(" (")[0]
         if room in names or (who and mid._person(who, aliases) == person and "DM" in chat):
             out.append((ts, "You" if me else person, text or "", app.title()))
